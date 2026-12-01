@@ -17,10 +17,9 @@ import (
 	"github.com/zilliztech/terraform-provider-zillizcloud/internal/provider"
 )
 
-func writeVersionTestResponse(t *testing.T, w http.ResponseWriter, status int, data any) {
+func writeVersionTestResponse(t *testing.T, w http.ResponseWriter, data any) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data}); err != nil {
 		t.Errorf("write response: %v", err)
 	}
@@ -46,11 +45,11 @@ func TestTerraformClusterVersionsDataSource(t *testing.T) {
 		query := r.URL.Query()
 		switch {
 		case query.Get("regionId") == "aws-us-east-2" && !query.Has("backupId"):
-			writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`[{"regionId":"aws-us-east-2","versions":[{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}]}]`))
+			writeVersionTestResponse(t, w, json.RawMessage(`[{"regionId":"aws-us-east-2","versions":[{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}]}]`))
 		case query.Get("backupId") == "backup-1" && !query.Has("regionId"):
-			writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`[{"regionId":"gcp-us-west1","versions":[{"milvusVersion":"2.6.x","channel":"ORIGIN"}]}]`))
+			writeVersionTestResponse(t, w, json.RawMessage(`[{"regionId":"gcp-us-west1","versions":[{"milvusVersion":"2.6.x","channel":"ORIGIN"}]}]`))
 		case query.Get("backupId") == "backup-1" && query.Get("regionId") == "aws-us-east-2":
-			writeVersionTestResponse(t, w, http.StatusOK, []any{})
+			writeVersionTestResponse(t, w, []any{})
 		default:
 			t.Errorf("unexpected query: %s", query.Encode())
 			http.Error(w, "unexpected query", http.StatusBadRequest)
@@ -91,8 +90,8 @@ func TestTerraformDedicatedClusterVersionSelection(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v2/clusters/versions":
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`[{"regionId":"aws-us-east-2","versions":[{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}]}]`))
-				case "POST /v2/clusters", "POST /v2/clusters/createDedicated":
+					writeVersionTestResponse(t, w, json.RawMessage(`[{"regionId":"aws-us-east-2","versions":[{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}]}]`))
+				case "POST /v2/clusters/createDedicated":
 					creates.Add(1)
 					var body map[string]json.RawMessage
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -100,25 +99,25 @@ func TestTerraformDedicatedClusterVersionSelection(t *testing.T) {
 					}
 					_, hasVersion := body["version"]
 					if explicit {
-						if r.URL.Path != "/v2/clusters" || string(body["version"]) != `{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}` {
-							t.Errorf("explicit selection sent to %s with version %s", r.URL.Path, body["version"])
+						if string(body["version"]) != `{"milvusVersion":"3.0.x","channel":"PUBLIC_PREVIEW"}` {
+							t.Errorf("incorrect explicit version: %s", body["version"])
 						}
 						if string(body["bucketInfo"]) != `{"bucketName":"test-bucket","prefix":"test-prefix"}` || string(body["keyIdentifier"]) != `"arn:aws:kms:us-east-2:123456789012:key/test"` {
 							t.Errorf("versioned create did not preserve the BYOC bucket and key")
 						}
-					} else if r.URL.Path != "/v2/clusters/createDedicated" || hasVersion {
-						t.Errorf("legacy create sent to %s (version present: %t)", r.URL.Path, hasVersion)
+					} else if hasVersion {
+						t.Errorf("default create sent an explicit version: %s", body["version"])
 					}
 					if string(body["regionId"]) != `"aws-us-east-2"` {
 						t.Errorf("wrong region: %s", body["regionId"])
 					}
-					writeVersionTestResponse(t, w, http.StatusAccepted, json.RawMessage(`{"clusterId":"in01-target","username":"db_admin","password":"test","prompt":"created"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","username":"db_admin","password":"test","prompt":"created"}`))
 				case "GET /v2/clusters/in01-target":
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","clusterName":"version-test","projectId":"project-1","regionId":"aws-us-east-2","plan":"Enterprise","cuType":"Performance-optimized","cuSize":1,"replica":1,"status":"RUNNING","milvusVersion":"3.0.x"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","clusterName":"version-test","projectId":"project-1","regionId":"aws-us-east-2","plan":"Enterprise","cuType":"Performance-optimized","cuSize":1,"replica":1,"status":"RUNNING","milvusVersion":"3.0.x"}`))
 				case "GET /v2/clusters/in01-target/labels":
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"labels":{}}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"labels":{}}`))
 				case "DELETE /v2/clusters/in01-target/drop":
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target"}`))
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 					http.NotFound(w, r)
@@ -272,21 +271,21 @@ func TestTerraformRestoreTimeoutKeepsAcceptedTarget(t *testing.T) {
 			if string(body["version"]) != `{"milvusVersion":"2.6.x","channel":"ORIGIN"}` || body["restoreVersionPolicy"] != nil {
 				t.Errorf("expected an explicit ORIGIN restore")
 			}
-			writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
+			writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
 		case "GET /v2/jobs/job-1":
 			status := "IN_PROGRESS"
 			if completed.Load() {
 				status = "SUCCESSFUL"
 			}
-			writeVersionTestResponse(t, w, http.StatusOK, map[string]string{"status": status})
+			writeVersionTestResponse(t, w, map[string]string{"status": status})
 		case "GET " + restoreTargetPath:
 			if !completed.Load() {
 				writeMissingRestoreTarget(t, w)
 				return
 			}
-			writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
+			writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
 		case "DELETE " + restoreTargetPath + "/drop":
-			writeVersionTestResponse(t, w, http.StatusOK, nil)
+			writeVersionTestResponse(t, w, nil)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -343,22 +342,22 @@ func TestTerraformTerminalRestoreFailure(t *testing.T) {
 					if string(body["restoreVersionPolicy"]) != `"ORIGINAL"` || body["version"] != nil {
 						t.Error("expected policy-only restore")
 					}
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
 				case "GET /v2/jobs/job-1":
 					jobStatus := status
 					if creates.Load() > 1 {
 						jobStatus = "SUCCESSFUL"
 					}
-					writeVersionTestResponse(t, w, http.StatusOK, map[string]string{"status": jobStatus})
+					writeVersionTestResponse(t, w, map[string]string{"status": jobStatus})
 				case "GET " + restoreTargetPath:
 					if targetMissing.Load() {
 						writeMissingRestoreTarget(t, w)
 						return
 					}
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
 				case "DELETE " + restoreTargetPath + "/drop":
 					deletes.Add(1)
-					writeVersionTestResponse(t, w, http.StatusOK, nil)
+					writeVersionTestResponse(t, w, nil)
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 					http.NotFound(w, r)
@@ -399,7 +398,7 @@ func TestTerraformRestoreReadFailureBlocksApply(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "POST " + restoreRequestPath:
 					creates.Add(1)
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","jobId":"job-1"}`))
 				case "GET /v2/jobs/job-1":
 					status := "IN_PROGRESS"
 					switch observation.Load() {
@@ -414,16 +413,16 @@ func TestTerraformRestoreReadFailureBlocksApply(t *testing.T) {
 							status = "SUCCESSFUL"
 						}
 					}
-					writeVersionTestResponse(t, w, http.StatusOK, map[string]string{"status": status})
+					writeVersionTestResponse(t, w, map[string]string{"status": status})
 				case "GET " + restoreTargetPath:
 					if observation.Load() == 3 && creates.Load() == 1 {
 						writeMissingRestoreTarget(t, w)
 						return
 					}
-					writeVersionTestResponse(t, w, http.StatusOK, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
+					writeVersionTestResponse(t, w, json.RawMessage(`{"clusterId":"in01-target","projectId":"project-1","clusterName":"restored","cuSize":1,"regionId":"aws-us-east-2","status":"RUNNING"}`))
 				case "DELETE " + restoreTargetPath + "/drop":
 					deletes.Add(1)
-					writeVersionTestResponse(t, w, http.StatusOK, nil)
+					writeVersionTestResponse(t, w, nil)
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 					http.NotFound(w, r)
@@ -486,11 +485,11 @@ func TestTerraformRestoredClusterLifecycle(t *testing.T) {
 			if body["collectionStatus"] != "RELEASE" {
 				t.Errorf("wrong collection status: %v", body["collectionStatus"])
 			}
-			writeVersionTestResponse(t, w, http.StatusOK, map[string]string{"clusterId": "in01-target", "jobId": "job-1"})
+			writeVersionTestResponse(t, w, map[string]string{"clusterId": "in01-target", "jobId": "job-1"})
 		case "GET /v2/jobs/job-1":
-			writeVersionTestResponse(t, w, http.StatusOK, map[string]string{"status": "SUCCESSFUL"})
+			writeVersionTestResponse(t, w, map[string]string{"status": "SUCCESSFUL"})
 		case "GET " + restoreTargetPath:
-			writeVersionTestResponse(t, w, http.StatusOK, map[string]any{
+			writeVersionTestResponse(t, w, map[string]any{
 				"clusterId": "in01-target", "projectId": "project-1", "regionId": "aws-us-east-2",
 				"milvusVersion": "2.6.x", "status": "RUNNING", "connectAddress": "https://cluster.example",
 				"clusterName": name, "description": description, "cuSize": cuSize,
@@ -510,7 +509,7 @@ func TestTerraformRestoredClusterLifecycle(t *testing.T) {
 			if body.Description != nil {
 				description = *body.Description
 			}
-			writeVersionTestResponse(t, w, http.StatusOK, nil)
+			writeVersionTestResponse(t, w, nil)
 		case "POST " + restoreTargetPath + "/modify":
 			resizes++
 			var body struct {
@@ -520,10 +519,10 @@ func TestTerraformRestoredClusterLifecycle(t *testing.T) {
 				t.Error(err)
 			}
 			cuSize = body.CUSize
-			writeVersionTestResponse(t, w, http.StatusOK, nil)
+			writeVersionTestResponse(t, w, nil)
 		case "DELETE " + restoreTargetPath + "/drop":
 			deletes++
-			writeVersionTestResponse(t, w, http.StatusOK, nil)
+			writeVersionTestResponse(t, w, nil)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)

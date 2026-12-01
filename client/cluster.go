@@ -336,12 +336,8 @@ func (c *Client) CreateCluster(params CreateClusterParams) (*CreateClusterRespon
 }
 
 func (c *Client) CreateDedicatedCluster(params CreateClusterParams) (*CreateClusterResponse, error) {
-	path := "clusters/createDedicated"
-	if params.Version != nil {
-		path = "clusters"
-	}
 	var clusterResponse zillizResponse[CreateClusterResponse]
-	err := c.do("POST", path, params, &clusterResponse)
+	err := c.do("POST", "clusters/createDedicated", params, &clusterResponse)
 	return &clusterResponse.Data, err
 }
 
