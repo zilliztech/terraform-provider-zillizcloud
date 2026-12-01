@@ -68,6 +68,16 @@ apply that status change first. The provider enables the account before editing
 it and disables it after any requested edits. It never temporarily enables an
 account whose desired status is still `disable`.
 
+New accounts must use `status = "active"` (the default). To disable an account,
+create it first, then change its status in a subsequent apply. Existing disabled
+accounts can still be imported and managed.
+
+The Service Account resource needs permission to view roles in every assigned
+project. If any roles are unreadable, refresh, including during import or plan,
+returns an error. The Service Account data sources keep the assigned project IDs
+and return `null` for unreadable role sets. An empty set means the API key can
+view the roles and none are granted.
+
 Create or update keys only while their account is active. Apply an account's
 status change separately from key changes when disabling it. Re-enabling an
 account does not renew expired keys.
@@ -129,7 +139,7 @@ never secrets.
 
 Reads, complete access replacements, project role updates, safely repeatable
 metadata/status updates, assignments, unassignments, and deletes retry transient network failures and HTTP 429, 500, 502, 503, and 504
-responses. Requests use the provider's shared backoff implementation, with at
+responses, including internal error code `20011` carried in HTTP 200. Requests use the provider's shared backoff implementation, with at
 most four attempts and a one-minute total deadline per operation. Cancellation
 stops both an in-flight request and its retry wait. Permission, validation, and
 not-found errors are returned immediately.
@@ -139,7 +149,11 @@ not provide an idempotency key. The account resource sends metadata and status
 changes separately; combined metadata/status API requests are not retried because
 metadata cannot be edited after disabling an account.
 
-Retries can recover a transient key synchronization failure after a database
-commit. They do not guarantee recovery after the retry limit is exhausted or the
-Terraform process exits; reliable completion still depends on the backend's
-synchronization mechanism.
+If a status or permission write fails, the provider records the pending operation
+in private Terraform state. Refresh does not clear it merely because database
+values match the configuration. The read-only `sync_pending` attribute stays true,
+and the next plan schedules an update to clear it. The next apply retries
+synchronization using the current configuration. Successful synchronization
+clears the pending operation. This recovery requires another
+apply and a successfully saved Terraform state; it is not a background repair
+mechanism for an interrupted Terraform process.

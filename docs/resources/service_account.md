@@ -51,7 +51,7 @@ resource "zillizcloud_service_account" "project" {
 - `project_assignments` (Map of Set of String) Complete map of project IDs to sets of project role IDs for an organization account. Use an empty set to assign a project without roles, or {} for no assignments. Removing a map entry unassigns that project. Mutually exclusive with org_role_id and project_scope.
 - `project_role_ids` (Set of String) Complete role ID set in project_scope for a project-local account. Omitted or [] grants no roles.
 - `project_scope` (String) Owning project ID for a project-local account. Omit for an organization account. Changes replace the account.
-- `status` (String) Account status: active or disable. Disabling makes all associated keys unusable.
+- `status` (String) Account status: active or disable. New accounts must be active; disable an existing account in a subsequent apply. Disabling makes all associated keys unusable.
 
 ### Read-Only
 
@@ -59,6 +59,7 @@ resource "zillizcloud_service_account" "project" {
 - `created_by` (String) Creator email or API key ID.
 - `creator_name` (String) Creator display name.
 - `id` (String) Service Account ID.
+- `sync_pending` (Boolean) Whether a failed status or permission write still needs synchronization. A subsequent apply retries the pending operation.
 
 ## Import
 

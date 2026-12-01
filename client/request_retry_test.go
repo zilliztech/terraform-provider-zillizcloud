@@ -25,6 +25,8 @@ func TestRequestRetryClassification(t *testing.T) {
 		Error{Code: 403, Message: "timeout"}, &Error{Code: 403, Message: "timeout"}, errors.New("invalid argument")} {
 		require.False(t, isRetryableRequestError(err), "%v", err)
 	}
+	require.True(t, isRetryableRequestError(Error{Code: 20011}))
+	require.True(t, isRetryableRequestError(&Error{Code: 20011}))
 	require.True(t, isRetryableRequestError(io.EOF))
 	require.True(t, isRetryableRequestError(io.ErrUnexpectedEOF))
 }

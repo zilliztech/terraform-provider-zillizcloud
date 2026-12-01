@@ -513,6 +513,7 @@ resource "zillizcloud_service_account" "test" {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			{Config: config("test", "active")},
 			{
 				Config: config("test", "disable"),
 				Check:  resource.TestCheckResourceAttr("zillizcloud_service_account.test", "status", "disable"),
@@ -588,12 +589,12 @@ func TestServiceAccountReadDoesNotForgetOnPermissionError(t *testing.T) {
 			var schema frameworkresource.SchemaResponse
 			r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
 			state := tfsdk.State{Schema: schema.Schema}
-			data := ServiceAccountResourceModel{
+			data := ServiceAccountResourceModel{ServiceAccountModel: ServiceAccountModel{
 				Id:                 types.StringValue("sa-test"),
 				OrgRoleId:          types.StringNull(),
 				ProjectRoleIds:     types.SetNull(types.StringType),
 				ProjectAssignments: types.MapNull(serviceAccountRoleSetType),
-			}
+			}}
 			require.False(t, state.Set(ctx, &data).HasError())
 			resp := frameworkresource.ReadResponse{State: state}
 			r.Read(ctx, frameworkresource.ReadRequest{State: state}, &resp)
@@ -605,10 +606,10 @@ func TestServiceAccountReadDoesNotForgetOnPermissionError(t *testing.T) {
 
 func TestServiceAccountDisabledUpdateDoesNotEnableImplicitly(t *testing.T) {
 	r := &ServiceAccountResource{}
-	state := ServiceAccountResourceModel{
+	state := ServiceAccountResourceModel{ServiceAccountModel: ServiceAccountModel{
 		Name:   types.StringValue("old"),
 		Status: types.StringValue("disable"),
-	}
+	}}
 	plan := state
 	plan.Name = types.StringValue("new")
 	var diagnostics diag.Diagnostics
@@ -648,13 +649,13 @@ func TestServiceAccountAccessReplacementReconcilesRoles(t *testing.T) {
 	}
 	c, err := zilliz.NewClient(zilliz.WithApiKey("test"), zilliz.WithBaseUrl(server.URL+"/v2"))
 	require.NoError(t, err)
-	state := ServiceAccountResourceModel{
+	state := ServiceAccountResourceModel{ServiceAccountModel: ServiceAccountModel{
 		Id:                 types.StringValue("sa-test"),
 		Status:             types.StringValue("active"),
 		OrgRoleId:          types.StringNull(),
 		ProjectRoleIds:     types.SetNull(types.StringType),
 		ProjectAssignments: types.MapValueMust(serviceAccountRoleSetType, map[string]attr.Value{}),
-	}
+	}}
 	plan := state
 	plan.ProjectAssignments = types.MapValueMust(serviceAccountRoleSetType, map[string]attr.Value{
 		"proj-a": types.SetValueMust(types.StringType, []attr.Value{types.StringValue("r-new")}),
@@ -668,9 +669,11 @@ func TestServiceAccountAccessReplacementReconcilesRoles(t *testing.T) {
 	require.Equal(t, "r-new", api.accounts["sa-test"].ProjectAssignments[0].ProjectRoles[0].RoleId)
 }
 
-func TestServiceAccountCreateFailureKeepsIdentity(t *testing.T) {
+func TestServiceAccountCreateRejectsDisabledBeforeRequest(t *testing.T) {
 	ctx := context.Background()
+	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		if r.Method == "POST" {
 			fmt.Fprint(w, `{"code":0,"data":{"serviceAccountId":"sa-created","name":"test","status":"active","orgRoles":[],"projectAssignments":[]}}`)
 			return
@@ -685,14 +688,14 @@ func TestServiceAccountCreateFailureKeepsIdentity(t *testing.T) {
 	var schema frameworkresource.SchemaResponse
 	r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
 	plan := tfsdk.State{Schema: schema.Schema}
-	data := ServiceAccountResourceModel{
+	data := ServiceAccountResourceModel{ServiceAccountModel: ServiceAccountModel{
 		Name:               types.StringValue("test"),
 		Description:        types.StringValue(""),
 		Status:             types.StringValue("disable"),
 		OrgRoleId:          types.StringNull(),
 		ProjectRoleIds:     types.SetNull(types.StringType),
 		ProjectAssignments: types.MapNull(serviceAccountRoleSetType),
-	}
+	}}
 	require.False(t, plan.Set(ctx, &data).HasError())
 	resp := frameworkresource.CreateResponse{State: tfsdk.State{Schema: schema.Schema}}
 	r.Create(ctx, frameworkresource.CreateRequest{
@@ -706,8 +709,5 @@ func TestServiceAccountCreateFailureKeepsIdentity(t *testing.T) {
 		},
 	}, &resp)
 	require.True(t, resp.Diagnostics.HasError())
-	var result ServiceAccountResourceModel
-	require.False(t, resp.State.Get(ctx, &result).HasError())
-	require.Equal(t, "sa-created", result.Id.ValueString())
-	require.Equal(t, "active", result.Status.ValueString())
+	require.Zero(t, requests, "invalid initial status must not issue any request")
 }

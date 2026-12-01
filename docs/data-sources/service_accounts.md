@@ -47,7 +47,7 @@ Read-Only:
 - `id` (String) Service Account ID.
 - `name` (String) Account name.
 - `org_role_id` (String) Organization role ID, or null when no organization role is granted.
-- `project_assignments` (Map of Set of String) Project IDs mapped to granted role ID sets.
-- `project_role_ids` (Set of String) Roles in the owning project for a project-local account.
+- `project_assignments` (Map of Set of String) Project IDs mapped to granted role ID sets. A null value means the API key cannot view roles in that project.
+- `project_role_ids` (Set of String) Roles in the owning project for a project-local account, or null if the API key cannot view them.
 - `project_scope` (String) Owning project ID, or null for an organization account.
 - `status` (String) Account status.

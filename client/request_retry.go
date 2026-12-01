@@ -58,12 +58,15 @@ func isRetryableRequestError(err error) bool {
 			return false
 		}
 	}
-	// Business errors are not transport failures, even if their message
-	// contains words such as "timeout" used by the shared network classifier.
+	// OpenAPI may return its internal error code with HTTP 200. Only callers
+	// whose effects can safely be repeated use this retry policy.
 	var apiErr *Error
 	var apiValue Error
-	if errors.As(err, &apiErr) || errors.As(err, &apiValue) {
-		return false
+	if errors.As(err, &apiErr) {
+		return apiErr.Code == 20011
+	}
+	if errors.As(err, &apiValue) {
+		return apiValue.Code == 20011
 	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || retry.IsNetworkError(err)
 }

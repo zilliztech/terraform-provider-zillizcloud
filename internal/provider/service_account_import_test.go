@@ -57,7 +57,7 @@ func TestServiceAccountTerraformImportPermissions(t *testing.T) {
 				if tc.project != "" {
 					account.ProjectScope = &tc.project
 					account.ProjectAssignments = []zilliz.ServiceAccountProjectAssignment{
-						{ProjectId: tc.project},
+						{ProjectId: tc.project, ProjectRoles: []zilliz.ServiceAccountRole{}},
 					}
 				}
 				api := &serviceAccountTestAPI{

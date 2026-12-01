@@ -144,7 +144,7 @@ func TestServiceAccountAccessUpdateRoutes(t *testing.T) {
 				account.ProjectScope = &tc.projectScope
 			}
 			for project, roles := range tc.previous {
-				assignment := zilliz.ServiceAccountProjectAssignment{ProjectId: project}
+				assignment := zilliz.ServiceAccountProjectAssignment{ProjectId: project, ProjectRoles: []zilliz.ServiceAccountRole{}}
 				for _, role := range roles {
 					assignment.ProjectRoles = append(assignment.ProjectRoles, zilliz.ServiceAccountRole{RoleId: role})
 				}

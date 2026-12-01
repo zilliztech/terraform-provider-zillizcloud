@@ -55,12 +55,12 @@ func (d *ServiceAccountDataSource) Schema(_ context.Context, _ datasource.Schema
 			"project_role_ids": schema.SetAttribute{
 				Computed:            true,
 				ElementType:         types.StringType,
-				MarkdownDescription: "Roles in the owning project for a project-local account.",
+				MarkdownDescription: "Roles in the owning project for a project-local account, or null if the API key cannot view them.",
 			},
 			"project_assignments": schema.MapAttribute{
 				Computed:            true,
 				ElementType:         serviceAccountRoleSetType,
-				MarkdownDescription: "Project IDs mapped to granted role ID sets.",
+				MarkdownDescription: "Project IDs mapped to granted role ID sets. A null value means the API key cannot view roles in that project.",
 			},
 			"created_by": schema.StringAttribute{
 				Computed:            true,
@@ -90,7 +90,7 @@ func (d *ServiceAccountDataSource) Configure(_ context.Context, req datasource.C
 }
 
 func (d *ServiceAccountDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	var data ServiceAccountResourceModel
+	var data ServiceAccountModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return

@@ -21,12 +21,12 @@ func NewServiceAccountsDataSource() datasource.DataSource {
 }
 
 type ServiceAccountsDataSourceModel struct {
-	Name             types.String                  `tfsdk:"name"`
-	ServiceAccountId types.String                  `tfsdk:"service_account_id"`
-	ProjectId        types.String                  `tfsdk:"project_id"`
-	Status           types.String                  `tfsdk:"status"`
-	Items            []ServiceAccountResourceModel `tfsdk:"items"`
-	Count            types.Int64                   `tfsdk:"total_count"`
+	Name             types.String          `tfsdk:"name"`
+	ServiceAccountId types.String          `tfsdk:"service_account_id"`
+	ProjectId        types.String          `tfsdk:"project_id"`
+	Status           types.String          `tfsdk:"status"`
+	Items            []ServiceAccountModel `tfsdk:"items"`
+	Count            types.Int64           `tfsdk:"total_count"`
 }
 
 func (d *ServiceAccountsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -89,12 +89,12 @@ func (d *ServiceAccountsDataSource) Schema(_ context.Context, _ datasource.Schem
 						"project_role_ids": schema.SetAttribute{
 							Computed:            true,
 							ElementType:         types.StringType,
-							MarkdownDescription: "Roles in the owning project for a project-local account.",
+							MarkdownDescription: "Roles in the owning project for a project-local account, or null if the API key cannot view them.",
 						},
 						"project_assignments": schema.MapAttribute{
 							Computed:            true,
 							ElementType:         serviceAccountRoleSetType,
-							MarkdownDescription: "Project IDs mapped to granted role ID sets.",
+							MarkdownDescription: "Project IDs mapped to granted role ID sets. A null value means the API key cannot view roles in that project.",
 						},
 						"created_by": schema.StringAttribute{
 							Computed:            true,
@@ -132,7 +132,7 @@ func (d *ServiceAccountsDataSource) Read(ctx context.Context, req datasource.Rea
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	data.Items = make([]ServiceAccountResourceModel, 0)
+	data.Items = make([]ServiceAccountModel, 0)
 	for page := 1; page <= 10000; page++ {
 		result, err := d.client.ListServiceAccounts(ctx, zilliz.ServiceAccountListOptions{
 			CurrentPage:      page,
@@ -147,7 +147,7 @@ func (d *ServiceAccountsDataSource) Read(ctx context.Context, req datasource.Rea
 			return
 		}
 		for _, item := range result.ServiceAccounts {
-			var record ServiceAccountResourceModel
+			var record ServiceAccountModel
 			resp.Diagnostics.Append(record.populate(ctx, &item)...)
 			data.Items = append(data.Items, record)
 		}

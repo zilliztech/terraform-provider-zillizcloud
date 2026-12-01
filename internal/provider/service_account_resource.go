@@ -36,6 +36,11 @@ func NewServiceAccountResource() resource.Resource {
 }
 
 type ServiceAccountResourceModel struct {
+	ServiceAccountModel
+	SyncPending types.Bool `tfsdk:"sync_pending"`
+}
+
+type ServiceAccountModel struct {
 	Id                 types.String `tfsdk:"id"`
 	Name               types.String `tfsdk:"name"`
 	Description        types.String `tfsdk:"description"`
@@ -64,6 +69,10 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"Delete all associated API keys before deleting the account. " +
 			"A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.",
 		Attributes: map[string]schema.Attribute{
+			"sync_pending": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether a failed status or permission write still needs synchronization. A subsequent apply retries the pending operation.",
+			},
 			"id": schema.StringAttribute{
 				Computed: true,
 				PlanModifiers: []planmodifier.String{
@@ -92,7 +101,7 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 				Validators: []validator.String{
 					stringvalidator.OneOf("active", "disable"),
 				},
-				MarkdownDescription: "Account status: active or disable. Disabling makes all associated keys unusable.",
+				MarkdownDescription: "Account status: active or disable. New accounts must be active; disable an existing account in a subsequent apply. Disabling makes all associated keys unusable.",
 			},
 			"project_scope": schema.StringAttribute{
 				Optional: true,
@@ -167,18 +176,20 @@ func (r *ServiceAccountResource) ValidateConfig(ctx context.Context, req resourc
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !data.ProjectScope.IsNull() {
-		if !data.OrgRoleId.IsNull() || !data.ProjectAssignments.IsNull() {
+	if !data.ProjectScope.IsUnknown() && !data.ProjectScope.IsNull() {
+		if (!data.OrgRoleId.IsUnknown() && !data.OrgRoleId.IsNull()) ||
+			(!data.ProjectAssignments.IsUnknown() && !data.ProjectAssignments.IsNull()) {
 			resp.Diagnostics.AddError("Invalid project-local permissions", "Use only project_role_ids with project_scope.")
 		}
-	} else {
-		if data.OrgRoleId.IsNull() == data.ProjectAssignments.IsNull() {
+	} else if data.ProjectScope.IsNull() {
+		if !data.OrgRoleId.IsUnknown() && !data.ProjectAssignments.IsUnknown() &&
+			data.OrgRoleId.IsNull() == data.ProjectAssignments.IsNull() {
 			resp.Diagnostics.AddError(
 				"Missing or conflicting organization permissions",
 				"Specify exactly one of org_role_id or project_assignments. Use project_assignments = {} for no access.",
 			)
 		}
-		if !data.ProjectRoleIds.IsNull() {
+		if !data.ProjectRoleIds.IsUnknown() && !data.ProjectRoleIds.IsNull() {
 			resp.Diagnostics.AddError("Invalid organization permissions", "project_role_ids requires project_scope.")
 		}
 	}
@@ -245,9 +256,11 @@ func serviceAccountRoles(ctx context.Context, value attr.Value, diagnostics *dia
 		diagnostics.AddError("Invalid roles", "Expected a set of role IDs.")
 		return ids
 	}
-	if !roles.IsNull() {
-		diagnostics.Append(roles.ElementsAs(ctx, &ids, false)...)
+	if roles.IsNull() {
+		diagnostics.AddError("Invalid project roles", "Project role sets cannot be null. Use [] for no roles.")
+		return ids
 	}
+	diagnostics.Append(roles.ElementsAs(ctx, &ids, false)...)
 	sort.Strings(ids)
 	return ids
 }
@@ -264,7 +277,11 @@ func serviceAccountAssignments(ctx context.Context, value types.Map, diagnostics
 	return assignments
 }
 
-func (data *ServiceAccountResourceModel) populate(ctx context.Context, account *zilliz.ServiceAccountResponse) diag.Diagnostics {
+func (data *ServiceAccountModel) populate(ctx context.Context, account *zilliz.ServiceAccountResponse) diag.Diagnostics {
+	return data.populateFromResponse(ctx, account, nil)
+}
+
+func (data *ServiceAccountModel) populateFromResponse(ctx context.Context, account *zilliz.ServiceAccountResponse, createPlan *ServiceAccountModel) diag.Diagnostics {
 	var diagnostics diag.Diagnostics
 	// Canonical empty collections keep imported and configured permissions identical.
 	data.ProjectRoleIds = types.SetValueMust(types.StringType, []attr.Value{})
@@ -286,9 +303,22 @@ func (data *ServiceAccountResourceModel) populate(ctx context.Context, account *
 	}
 	assignments := map[string]attr.Value{}
 	for _, assignment := range account.ProjectAssignments {
-		roles, d := types.SetValueFrom(ctx, types.StringType, roleIDs(assignment.ProjectRoles))
-		diagnostics.Append(d...)
-		if account.ProjectScope != nil && assignment.ProjectId == *account.ProjectScope {
+		local := account.ProjectScope != nil && assignment.ProjectId == *account.ProjectScope
+		roles := types.SetNull(types.StringType)
+		if assignment.ProjectRoles != nil {
+			visibleRoles, d := types.SetValueFrom(ctx, types.StringType, roleIDs(assignment.ProjectRoles))
+			diagnostics.Append(d...)
+			roles = visibleRoles
+		} else if createPlan != nil {
+			// Creation succeeded with the submitted roles. Keep those known values
+			// if the create response hides them; future refreshes require visibility.
+			if local && createPlan.ProjectScope.ValueString() == assignment.ProjectId {
+				roles = createPlan.ProjectRoleIds
+			} else if plannedRoles, ok := createPlan.ProjectAssignments.Elements()[assignment.ProjectId].(types.Set); ok {
+				roles = plannedRoles
+			}
+		}
+		if local {
 			data.ProjectRoleIds = roles
 		} else {
 			assignments[assignment.ProjectId] = roles
@@ -300,10 +330,24 @@ func (data *ServiceAccountResourceModel) populate(ctx context.Context, account *
 	return diagnostics
 }
 
+func serviceAccountRoleVisibilityError(account *zilliz.ServiceAccountResponse) string {
+	for _, assignment := range account.ProjectAssignments {
+		if assignment.ProjectRoles == nil {
+			return fmt.Sprintf("The API key cannot view project roles for project %q on Service Account %q. Use an API key with service_account.view for every assigned project or at the organization level.", assignment.ProjectId, account.ServiceAccountId)
+		}
+	}
+	return ""
+}
+
 func (r *ServiceAccountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data ServiceAccountResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if data.Status.ValueString() != "active" {
+		resp.Diagnostics.AddAttributeError(path.Root("status"), "Invalid initial Service Account status",
+			"New Service Accounts must be active. Create the account first, then set status to disable in a subsequent apply.")
 		return
 	}
 	var account *zilliz.ServiceAccountResponse
@@ -338,19 +382,12 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 		resp.Diagnostics.AddError("Failed to create Service Account", err.Error())
 		return
 	}
-	desiredStatus := data.Status.ValueString()
-	resp.Diagnostics.Append(data.populate(ctx, account)...)
-	// Save the identity before the second mutation so a failed disable is recoverable.
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	if desiredStatus != account.Status {
-		account, err = r.client.UpdateServiceAccount(ctx, account.ServiceAccountId, &zilliz.UpdateServiceAccountRequest{Status: &desiredStatus})
-		if err != nil {
-			resp.Diagnostics.AddError("Failed to set Service Account status", err.Error())
-			return
-		}
-		resp.Diagnostics.Append(data.populate(ctx, account)...)
-		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if detail := serviceAccountRoleVisibilityError(account); detail != "" {
+		resp.Diagnostics.AddWarning("Service Account created with unreadable project roles", detail)
 	}
+	created := ServiceAccountResourceModel{SyncPending: types.BoolValue(false)}
+	resp.Diagnostics.Append(created.populateFromResponse(ctx, account, &data.ServiceAccountModel)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
 }
 
 func (r *ServiceAccountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -368,7 +405,17 @@ func (r *ServiceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 		resp.Diagnostics.AddError("Failed to read Service Account", err.Error())
 		return
 	}
+	if detail := serviceAccountRoleVisibilityError(account); detail != "" {
+		resp.Diagnostics.AddError("Cannot read all Service Account project roles", detail)
+		return
+	}
+	pending, privateDiagnostics := req.Private.GetKey(ctx, serviceAccountPendingSyncKey)
+	resp.Diagnostics.Append(privateDiagnostics...)
+	data.SyncPending = types.BoolValue(len(pending) != 0)
 	resp.Diagnostics.Append(data.populate(ctx, account)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -379,7 +426,11 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.updateAccount(ctx, &plan, &state, &resp.Diagnostics)
+	err := r.resumeServiceAccountSync(ctx, &plan, &state, req, resp)
+	if err == nil && !resp.Diagnostics.HasError() {
+		err = r.updateAccount(ctx, &plan, &state, &resp.Diagnostics)
+	}
+	recordServiceAccountSync(ctx, err, resp)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to update Service Account", err.Error())
 	}
@@ -389,7 +440,18 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 		resp.Diagnostics.AddError("Failed to refresh Service Account", readErr.Error())
 		return
 	}
-	resp.Diagnostics.Append(plan.populate(ctx, account)...)
+	if detail := serviceAccountRoleVisibilityError(account); detail != "" {
+		resp.Diagnostics.AddError("Cannot read all Service Account project roles", detail)
+		return
+	}
+	readDiagnostics := plan.populate(ctx, account)
+	resp.Diagnostics.Append(readDiagnostics...)
+	if readDiagnostics.HasError() {
+		return
+	}
+	pending, privateDiagnostics := resp.Private.GetKey(ctx, serviceAccountPendingSyncKey)
+	resp.Diagnostics.Append(privateDiagnostics...)
+	plan.SyncPending = types.BoolValue(len(pending) != 0)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -404,7 +466,7 @@ func (r *ServiceAccountResource) updateAccount(ctx context.Context, plan, state 
 		if plan.Status.ValueString() == "active" {
 			status := "active"
 			if _, err := r.client.UpdateServiceAccount(ctx, id, &zilliz.UpdateServiceAccountRequest{Status: &status}); err != nil {
-				return err
+				return &serviceAccountSyncError{err: err, operation: "status"}
 			}
 		}
 	}
@@ -430,7 +492,10 @@ func (r *ServiceAccountResource) updateAccount(ctx context.Context, plan, state 
 	if plan.Status.ValueString() == "disable" && state.Status.ValueString() != "disable" {
 		status := "disable"
 		_, err := r.client.UpdateServiceAccount(ctx, id, &zilliz.UpdateServiceAccountRequest{Status: &status})
-		return err
+		if err != nil {
+			return &serviceAccountSyncError{err: err, operation: "status"}
+		}
+		return nil
 	}
 	return nil
 }
@@ -455,18 +520,7 @@ func (r *ServiceAccountResource) updateAccountAccess(ctx context.Context, plan, 
 		}
 		if !projectRolesOnly {
 			// Scope switches and assignment changes replace the complete access configuration.
-			access := &zilliz.ReplaceServiceAccountAccessRequest{}
-			if !plan.OrgRoleId.IsNull() {
-				access.OrgRoleId = plan.OrgRoleId.ValueStringPointer()
-			} else {
-				assignments := serviceAccountAssignments(ctx, plan.ProjectAssignments, diagnostics)
-				access.ProjectAssignments = &assignments
-			}
-			if diagnostics.HasError() {
-				return fmt.Errorf("invalid project assignments")
-			}
-			_, err := r.client.ReplaceServiceAccountAccess(ctx, id, access)
-			return err
+			return r.replaceAccountAccess(ctx, plan, diagnostics)
 		}
 		// Existing project roles can be edited with project-scoped permissions.
 		// Sorted assignments keep multiple PATCH requests in a deterministic order.
@@ -483,7 +537,7 @@ func (r *ServiceAccountResource) updateAccountAccess(ctx context.Context, plan, 
 		if _, err := r.client.UpdateServiceAccountProjectRoles(ctx, id, assignment.ProjectId, &zilliz.UpdateServiceAccountProjectRolesRequest{
 			ProjectRoleIds: assignment.ProjectRoleIds,
 		}); err != nil {
-			return err
+			return &serviceAccountSyncError{err: err, operation: "project", projectID: assignment.ProjectId}
 		}
 	}
 	return nil
