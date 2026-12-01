@@ -355,7 +355,7 @@ func (api *serviceAccountTestAPI) serveHTTP(w http.ResponseWriter, r *http.Reque
 	fail(400)
 }
 
-func serviceAccountTestConfig(server *httptest.Server, permissions, name, description, status string, days int) string {
+func serviceAccountTestConfig(server *httptest.Server, permissions, name, description string, days int) string {
 	return fmt.Sprintf(`
 provider "zillizcloud" {
  api_key = "test-only"
@@ -364,7 +364,7 @@ provider "zillizcloud" {
 resource "zillizcloud_service_account" "test" {
  name = %q
  description = %q
- status = %q
+ status = "active"
  %s
 }
 resource "zillizcloud_service_account_api_key" "test" {
@@ -383,13 +383,13 @@ data "zillizcloud_service_account_api_keys" "test" {
  service_account_id = zillizcloud_service_account.test.id
  depends_on = [zillizcloud_service_account_api_key.test]
 }
-`, server.URL+"/v2", name, description, status, permissions, description, days)
+`, server.URL+"/v2", name, description, permissions, description, days)
 }
 
 func TestServiceAccountTerraformLifecycle(t *testing.T) {
 	api, server := newServiceAccountTestAPI(t)
 	config := func(permissions, name, description string, days int) string {
-		return serviceAccountTestConfig(server, permissions, name, description, "active", days)
+		return serviceAccountTestConfig(server, permissions, name, description, days)
 	}
 	initial := config(`project_assignments = { "proj-a" = ["r-writer"], "proj-b" = [] }`, "initial", "description", 90)
 	updated := config(`project_assignments = { "proj-a" = [], "proj-c" = ["r-reader"] }`, "updated", "", 90)
@@ -467,7 +467,7 @@ func TestServiceAccountTerraformLifecycle(t *testing.T) {
 func TestServiceAccountTerraformProjectLocal(t *testing.T) {
 	_, server := newServiceAccountTestAPI(t)
 	config := func(roles string) string {
-		return serviceAccountTestConfig(server, "project_scope = \"proj-local\"\nproject_role_ids = "+roles, "local", "", "active", 730)
+		return serviceAccountTestConfig(server, "project_scope = \"proj-local\"\nproject_role_ids = "+roles, "local", "", 730)
 	}
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
@@ -489,7 +489,7 @@ func TestServiceAccountTerraformProjectLocal(t *testing.T) {
 				Config: config(`["r-writer"]`),
 			},
 			{
-				Config: serviceAccountTestConfig(server, `project_scope = "proj-local"`, "local", "", "active", 730),
+				Config: serviceAccountTestConfig(server, `project_scope = "proj-local"`, "local", "", 730),
 				Check:  resource.TestCheckResourceAttr("zillizcloud_service_account.test", "project_role_ids.#", "0"),
 			},
 		},
@@ -536,34 +536,34 @@ func TestServiceAccountTerraformInvalidConfig(t *testing.T) {
 		ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config:      serviceAccountTestConfig(server, `org_role_id = ""`, "test", "", "active", 90),
+				Config:      serviceAccountTestConfig(server, `org_role_id = ""`, "test", "", 90),
 				ExpectError: regexp.MustCompile("Invalid role ID"),
 			},
 			{
-				Config:      serviceAccountTestConfig(server, `org_role_id = ["r-billing-admin"]`, "test", "", "active", 90),
+				Config:      serviceAccountTestConfig(server, `org_role_id = ["r-billing-admin"]`, "test", "", 90),
 				ExpectError: regexp.MustCompile("string required"),
 			},
 			{
 				Config: serviceAccountTestConfig(server, `project_scope = "proj-local"
-org_role_id = "r-billing-admin"`, "test", "", "active", 90),
+org_role_id = "r-billing-admin"`, "test", "", 90),
 				ExpectError: regexp.MustCompile("Invalid project-local permissions"),
 			},
 			{
-				Config:      serviceAccountTestConfig(server, "", "test", "", "active", 90),
+				Config:      serviceAccountTestConfig(server, "", "test", "", 90),
 				ExpectError: regexp.MustCompile("Missing or conflicting organization permissions"),
 			},
 			{
 				Config: serviceAccountTestConfig(server, `org_role_id = "r-billing-admin"
-project_assignments = {}`, "test", "", "active", 90),
+project_assignments = {}`, "test", "", 90),
 				ExpectError: regexp.MustCompile("conflicting organization permissions"),
 			},
 			{
 				Config: serviceAccountTestConfig(server, `project_scope = "proj-a"
-project_assignments = {}`, "test", "", "active", 90),
+project_assignments = {}`, "test", "", 90),
 				ExpectError: regexp.MustCompile("Invalid project-local permissions"),
 			},
 			{
-				Config:      serviceAccountTestConfig(server, `project_assignments = {}`, "test", "", "active", 731),
+				Config:      serviceAccountTestConfig(server, `project_assignments = {}`, "test", "", 731),
 				ExpectError: regexp.MustCompile("between 1 and 730"),
 			},
 		},
