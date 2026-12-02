@@ -35,7 +35,50 @@ func (r *ServiceAccountResource) ModifyPlan(ctx context.Context, req resource.Mo
 	if req.Plan.Raw.IsNull() {
 		return
 	}
-	if req.State.Raw.IsNull() {
+	var config, state ServiceAccountResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	creating := req.State.Raw.IsNull()
+	if !creating {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Omitted access fields inherit the refreshed grants for the same account.
+	// Selecting the other access mode explicitly clears the previous one.
+	sameOrgAccount := !creating && state.ProjectScope.IsNull() && config.ProjectScope.IsNull()
+	if config.OrgRoleId.IsNull() {
+		role := types.StringNull()
+		if sameOrgAccount && config.ProjectAssignments.IsNull() {
+			role = state.OrgRoleId
+		} else if !creating && (config.ProjectScope.IsUnknown() || config.ProjectAssignments.IsUnknown()) {
+			role = types.StringUnknown()
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("org_role_id"), role)...)
+	}
+	if config.ProjectAssignments.IsNull() {
+		assignments := types.MapValueMust(serviceAccountRoleSetType, nil)
+		if sameOrgAccount && config.OrgRoleId.IsNull() {
+			assignments = state.ProjectAssignments
+		} else if !creating && (config.ProjectScope.IsUnknown() || config.OrgRoleId.IsUnknown()) {
+			assignments = types.MapUnknown(serviceAccountRoleSetType)
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("project_assignments"), assignments)...)
+	}
+	if config.ProjectRoleIds.IsNull() {
+		roles := types.SetValueMust(types.StringType, nil)
+		if !creating && config.ProjectScope.IsUnknown() {
+			roles = types.SetUnknown(types.StringType)
+		} else if !creating && !config.ProjectScope.IsNull() && config.ProjectScope.Equal(state.ProjectScope) {
+			roles = state.ProjectRoleIds
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("project_role_ids"), roles)...)
+	}
+	if creating || (!config.ProjectScope.IsUnknown() && !config.ProjectScope.Equal(state.ProjectScope)) {
+		if config.ProjectScope.IsNull() && config.OrgRoleId.IsNull() && config.ProjectAssignments.IsNull() {
+			resp.Diagnostics.AddError("Missing or conflicting organization permissions", "Creating an organization account requires exactly one of org_role_id or project_assignments.")
+			return
+		}
 		var status types.String
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("status"), &status)...)
 		if !status.IsUnknown() && status.ValueString() != "active" {

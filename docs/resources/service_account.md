@@ -3,12 +3,12 @@
 page_title: "zillizcloud_service_account Resource - zillizcloud"
 subcategory: ""
 description: |-
-  Manages an organization or project-local Service Account, including all its roles and project assignments. Organization accounts use exactly one of org_role_id or project_assignments. Project-local accounts use project_scope and optional project_role_ids. Delete all associated API keys before deleting the account. A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.
+  Manages an organization or project-local Service Account, including all its roles and project assignments. Creating an organization account requires exactly one of org_role_id or project_assignments. Omit both on an existing account to preserve its access. Project-local accounts use project_scope and optional project_role_ids. Delete all associated API keys before deleting the account. A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.
 ---
 
 # zillizcloud_service_account (Resource)
 
-Manages an organization or project-local Service Account, including all its roles and project assignments. Organization accounts use exactly one of org_role_id or project_assignments. Project-local accounts use project_scope and optional project_role_ids. Delete all associated API keys before deleting the account. A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.
+Manages an organization or project-local Service Account, including all its roles and project assignments. Creating an organization account requires exactly one of org_role_id or project_assignments. Omit both on an existing account to preserve its access. Project-local accounts use project_scope and optional project_role_ids. Delete all associated API keys before deleting the account. A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.
 
 ## Example Usage
 
@@ -49,7 +49,7 @@ resource "zillizcloud_service_account" "project" {
 - `description` (String) Description. An empty string clears it.
 - `org_role_id` (String) Predefined Billing Admin or Org Owner role ID. Mutually exclusive with project_assignments and project_scope. To clear all access, omit this field and set project_assignments = {}.
 - `project_assignments` (Map of Set of String) Complete map of project IDs to sets of project role IDs for an organization account. Use an empty set to assign a project without roles, or {} for no assignments. Removing a map entry unassigns that project. Mutually exclusive with org_role_id and project_scope.
-- `project_role_ids` (Set of String) Complete role ID set in project_scope for a project-local account. Omitted or [] grants no roles.
+- `project_role_ids` (Set of String) Complete role ID set in project_scope for a project-local account. Omitting this field preserves existing roles or grants none on creation. Use [] to clear roles.
 - `project_scope` (String) Owning project ID for a project-local account. Omit for an organization account. Changes replace the account.
 - `status` (String) Account status: active or disable. New accounts must be active; disable an existing account in a subsequent apply. Disabling makes all associated keys unusable.
 

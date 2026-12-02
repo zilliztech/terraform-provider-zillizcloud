@@ -13,9 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -64,7 +62,7 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 	resp.Schema = schema.Schema{
 		Version: 1,
 		MarkdownDescription: "Manages an organization or project-local Service Account, including all its roles and project assignments. " +
-			"Organization accounts use exactly one of org_role_id or project_assignments. " +
+			"Creating an organization account requires exactly one of org_role_id or project_assignments. Omit both on an existing account to preserve its access. " +
 			"Project-local accounts use project_scope and optional project_role_ids. " +
 			"Delete all associated API keys before deleting the account. " +
 			"A disabled account must be enabled before editing metadata or permissions; use a separate apply to enable it before creating or updating keys.",
@@ -115,6 +113,7 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"org_role_id": schema.StringAttribute{
 				Optional: true,
+				Computed: true,
 				MarkdownDescription: "Predefined Billing Admin or Org Owner role ID. " +
 					"Mutually exclusive with project_assignments and project_scope. " +
 					"To clear all access, omit this field and set project_assignments = {}.",
@@ -122,7 +121,6 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"project_assignments": schema.MapAttribute{
 				Optional:    true,
 				Computed:    true,
-				Default:     mapdefault.StaticValue(types.MapValueMust(serviceAccountRoleSetType, map[string]attr.Value{})),
 				ElementType: serviceAccountRoleSetType,
 				MarkdownDescription: "Complete map of project IDs to sets of project role IDs for an organization account. " +
 					"Use an empty set to assign a project without roles, or {} for no assignments. " +
@@ -132,9 +130,8 @@ func (r *ServiceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"project_role_ids": schema.SetAttribute{
 				Optional:            true,
 				Computed:            true,
-				Default:             setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{})),
 				ElementType:         types.StringType,
-				MarkdownDescription: "Complete role ID set in project_scope for a project-local account. Omitted or [] grants no roles.",
+				MarkdownDescription: "Complete role ID set in project_scope for a project-local account. Omitting this field preserves existing roles or grants none on creation. Use [] to clear roles.",
 			},
 			"created_by": schema.StringAttribute{
 				Computed:            true,
@@ -183,7 +180,7 @@ func (r *ServiceAccountResource) ValidateConfig(ctx context.Context, req resourc
 		}
 	} else if data.ProjectScope.IsNull() {
 		if !data.OrgRoleId.IsUnknown() && !data.ProjectAssignments.IsUnknown() &&
-			data.OrgRoleId.IsNull() == data.ProjectAssignments.IsNull() {
+			!data.OrgRoleId.IsNull() && !data.ProjectAssignments.IsNull() {
 			resp.Diagnostics.AddError(
 				"Missing or conflicting organization permissions",
 				"Specify exactly one of org_role_id or project_assignments. Use project_assignments = {} for no access.",
@@ -348,6 +345,15 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 	if data.Status.ValueString() != "active" {
 		resp.Diagnostics.AddAttributeError(path.Root("status"), "Invalid initial Service Account status",
 			"New Service Accounts must be active. Create the account first, then set status to disable in a subsequent apply.")
+		return
+	}
+	var config ServiceAccountResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if config.ProjectScope.IsNull() && config.OrgRoleId.IsNull() && config.ProjectAssignments.IsNull() {
+		resp.Diagnostics.AddError("Missing or conflicting organization permissions", "Creating an organization account requires exactly one of org_role_id or project_assignments.")
 		return
 	}
 	var account *zilliz.ServiceAccountResponse

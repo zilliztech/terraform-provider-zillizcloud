@@ -15,11 +15,11 @@ before the account can be deleted.
 
 ## Account scope and permissions
 
-An organization account requires exactly one of `org_role_id` or
+Creating an organization account requires exactly one of `org_role_id` or
 `project_assignments`. `org_role_id` is a single predefined Billing Admin or Org
 Owner role ID, not a list or a role name. An Org Owner credential is required to
 create organization accounts or replace their access. Use `project_assignments = {}`
-to create an account without access.
+to create an account without access. On an existing account, omit both access fields to preserve its current grants when changing status.
 
 ```terraform
 resource "zillizcloud_service_account" "ingestion" {
@@ -98,12 +98,10 @@ terraform import zillizcloud_service_account.ingestion sa-example
 terraform import zillizcloud_service_account_api_key.ingestion sa-example/key-example
 ```
 
-For an imported account, match its scope, permissions, and status in configuration.
-Empty project permissions are stored as `[]` or `{}`; `org_role_id` is null when
-no organization role is granted. An organization account with no permissions
-requires `project_assignments = {}`. For a project-local account with no roles, omit
-`project_role_ids` or set it to `[]`. A matching configuration produces no changes,
-including when the account is disabled; importing does not enable the account.
+For an imported account, match its scope and status in configuration. Omit
+the access fields to preserve its current permissions. To clear permissions
+explicitly, set `project_assignments = {}` on an organization account or
+`project_role_ids = []` on a project-local account.
 
 For an imported key, set `expire_days` to its original lifetime. Terraform derives
 that lifetime from the creation and expiration timestamps when it is an exact
