@@ -114,3 +114,52 @@ resource "zillizcloud_service_account" "test" {
 		}
 	}
 }
+
+func TestServiceAccountImportLegacyKeyWithNoExpiration(t *testing.T) {
+	api, server := newServiceAccountTestAPI(t)
+	api.mu.Lock()
+	api.accounts["sa-imported"] = &zilliz.ServiceAccountResponse{
+		ServiceAccountId: "sa-imported",
+		Name:             "imported",
+		Status:           "active",
+	}
+	api.keys["key-legacy"] = &zilliz.ServiceAccountKeyResponse{
+		ApiKeyId:         "key-legacy",
+		ServiceAccountId: "sa-imported",
+		Name:             "existing-key-name",
+		CreateTime:       "2026-11-23T00:00:00Z",
+	}
+	api.mu.Unlock()
+
+	config := fmt.Sprintf(`
+provider "zillizcloud" {
+  api_key      = "test"
+  host_address = %q
+}
+resource "zillizcloud_service_account_api_key" "legacy" {
+  service_account_id = "sa-imported"
+  name               = "existing-key-name"
+  expire_days        = 730
+
+  lifecycle {
+    ignore_changes = [expire_days]
+  }
+}
+`, server.URL+"/v2")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             config,
+				ResourceName:       "zillizcloud_service_account_api_key.legacy",
+				ImportState:        true,
+				ImportStateId:      "sa-imported/key-legacy",
+				ImportStatePersist: true,
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+		},
+	})
+}
