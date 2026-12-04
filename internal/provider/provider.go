@@ -181,7 +181,6 @@ func (p *ZillizProvider) Resources(ctx context.Context) []func() resource.Resour
 		byoc_op.NewBYOCOpProjectResource,
 		byoc_op.NewBYOCOpProjectAgentResource,
 		NewProjectResource,
-		NewApiKeyResource,
 		NewServiceAccountResource,
 		NewServiceAccountKeyResource,
 		NewUserResource,

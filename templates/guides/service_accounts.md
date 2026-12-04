@@ -15,11 +15,11 @@ before the account can be deleted.
 
 ## Account scope and permissions
 
-An organization account requires exactly one of `org_role_id` or
+Creating an organization account requires exactly one of `org_role_id` or
 `project_assignments`. `org_role_id` is a single predefined Billing Admin or Org
 Owner role ID, not a list or a role name. An Org Owner credential is required to
 create organization accounts or replace their access. Use `project_assignments = {}`
-to create an account without access.
+to create an account without access. On an existing account, omit both access fields to preserve its current grants when changing status.
 
 ```terraform
 resource "zillizcloud_service_account" "ingestion" {
@@ -98,12 +98,10 @@ terraform import zillizcloud_service_account.ingestion sa-example
 terraform import zillizcloud_service_account_api_key.ingestion sa-example/key-example
 ```
 
-For an imported account, match its scope, permissions, and status in configuration.
-Empty project permissions are stored as `[]` or `{}`; `org_role_id` is null when
-no organization role is granted. An organization account with no permissions
-requires `project_assignments = {}`. For a project-local account with no roles, omit
-`project_role_ids` or set it to `[]`. A matching configuration produces no changes,
-including when the account is disabled; importing does not enable the account.
+For an imported account, match its scope and status in configuration. Omit
+the access fields to preserve its current permissions. To clear permissions
+explicitly, set `project_assignments = {}` on an organization account or
+`project_role_ids = []` on a project-local account.
 
 For an imported key, set `expire_days` to its original lifetime. Terraform derives
 that lifetime from the creation and expiration timestamps when it is an exact
@@ -111,10 +109,19 @@ number of 24-hour days. A different lifetime, a legacy unlimited lifetime, or a
 non-integer-day lifetime results in replacement. The imported secret remains
 null until the key is replaced.
 
-The legacy `zillizcloud_api_key` resource remains available. Its state cannot be
-moved directly to the new resource types because their schemas and identities
-differ. Existing service accounts and keys can be imported using the commands
-above after removing their old Terraform ownership without destroying them.
+## Migrating a legacy API key
+
+This provider version removes the `zillizcloud_api_key` resource. Before upgrading,
+identify the service account ID and key ID for each legacy key, and securely
+retain any key value you still need. Import cannot recover the secret.
+
+With the previous provider version still selected, back up your state securely
+and use `terraform state rm zillizcloud_api_key.example` for each legacy address.
+This releases Terraform ownership while keeping the remote key. Replace the
+legacy configuration and any references to it before running another apply.
+Upgrade the provider, then import the existing service account (if not already
+managed) and its key using the import formats above. Review the plan for
+unexpected replacements or permission changes before applying.
 
 ## Updating an earlier SA configuration
 

@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -490,10 +492,70 @@ func TestServiceAccountTerraformProjectLocal(t *testing.T) {
 			},
 			{
 				Config: serviceAccountTestConfig(server, `project_scope = "proj-local"`, "local", "", 730),
-				Check:  resource.TestCheckResourceAttr("zillizcloud_service_account.test", "project_role_ids.#", "0"),
+				Check:  resource.TestCheckResourceAttr("zillizcloud_service_account.test", "project_role_ids.#", "1"),
 			},
 		},
 	})
+}
+
+func TestServiceAccountStatusPreservesAccess(t *testing.T) {
+	for _, tc := range []struct{ name, scope, access, attribute, value string }{
+		{"org-role", "", `org_role_id = "r-org-owner"`, "org_role_id", "r-org-owner"},
+		{"assignments", "", `project_assignments = {proj-a = ["r-reader"]}`, "project_assignments.proj-a.#", "1"},
+		{"project-local", `project_scope = "proj-a"`, `project_role_ids = ["r-reader"]`, "project_role_ids.#", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, _ := newServiceAccountTestAPI(t)
+			var writes []string
+			var mu sync.Mutex
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				create := r.Method == http.MethodPost && (r.URL.Path == "/v2/serviceAccounts" || r.URL.Path == "/v2/project/proj-a/serviceAccounts")
+				cleanup := r.Method == http.MethodDelete && r.URL.Path == "/v2/serviceAccounts/sa-1"
+				if r.Method != http.MethodGet && !create && !cleanup {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					mu.Lock()
+					writes = append(writes, r.Method+" "+r.URL.Path+" "+string(bytes.TrimSpace(body)))
+					mu.Unlock()
+				}
+				api.serveHTTP(w, r)
+			}))
+			defer server.Close()
+			config := func(status, access string) string {
+				return fmt.Sprintf(`
+provider "zillizcloud" {
+  api_key = "test"
+  host_address = %q
+}
+resource "zillizcloud_service_account" "test" {
+  name = "test"
+  status = %q
+  %s
+  %s
+}`, server.URL+"/v2", status, tc.scope, access)
+			}
+			check := resource.TestCheckResourceAttr("zillizcloud_service_account.test", tc.attribute, tc.value)
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: config("active", tc.access)},
+					{Config: config("disable", ""), Check: check},
+					{Config: config("active", ""), Check: check},
+				},
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, []string{
+				`PATCH /v2/serviceAccounts/sa-1 {"status":"disable"}`,
+				`PATCH /v2/serviceAccounts/sa-1 {"status":"active"}`,
+			}, writes)
+		})
+	}
 }
 
 func TestServiceAccountTerraformStatus(t *testing.T) {
