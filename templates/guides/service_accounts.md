@@ -118,38 +118,28 @@ retain any key value you still need. Import cannot recover the secret.
 With the previous provider version still selected, back up your state securely
 and use `terraform state rm zillizcloud_api_key.example` for each legacy address.
 This releases Terraform ownership while keeping the remote key. Replace the
-legacy configuration and any references to it before running another apply.
-Upgrade the provider, then import the existing service account (if not already
-managed) and its key using the import formats above.
+legacy configuration and point consumers of `key_value` to the securely
+retained secret. Declare the destination resources with the existing account's
+name, description, scope, and status, and the key's name and description. Omit the account's
+access fields to preserve its current permissions.
 
-### Keep a legacy key with no expiration
-
-For a key with no expiration or a lifetime `expire_days` cannot represent, set
-`expire_days` to any valid value and add `ignore_changes = [expire_days]`
-before importing the key. Match its existing name and description.
+If the key has no expiration or its lifetime cannot be expressed in
+`expire_days`, set a valid value such as `730` and add this block inside
+the destination `zillizcloud_service_account_api_key` resource before import.
 
 ```terraform
-resource "zillizcloud_service_account_api_key" "legacy" {
-  service_account_id = zillizcloud_service_account.ingestion.id
-  name               = "existing-key-name"
-  expire_days        = 730
-
-  lifecycle {
-    ignore_changes = [expire_days]
-  }
+lifecycle {
+  ignore_changes = [expire_days]
 }
 ```
 
-Import the account first if it is not already managed, then import the key.
-
-```shell
-terraform import zillizcloud_service_account.ingestion sa-example
-terraform import zillizcloud_service_account_api_key.legacy sa-example/key-example
-```
-
-Check that the first `terraform plan` shows no key replacement or permission
-changes before applying. `expire_days` is used on creation. The imported key
-keeps its existing expiration and secret, which stays with its consumers.
+Upgrade the provider. Import the account if it is not already managed, then
+import the key at its configured address using the commands in
+[Credentials and import](#credentials-and-import). Run `terraform plan` and
+confirm it shows no changes to the imported resources before applying.
+Terraform uses the configured `expire_days` when creating a new key.
+The imported key keeps its existing expiration and consumers can continue
+using the secret they already hold.
 
 To rotate later, create a key with a different name and Terraform address,
 switch consumers to its new secret, and confirm they work before removing
