@@ -109,10 +109,19 @@ number of 24-hour days. A different lifetime, a legacy unlimited lifetime, or a
 non-integer-day lifetime results in replacement. The imported secret remains
 null until the key is replaced.
 
-The legacy `zillizcloud_api_key` resource remains available. Its state cannot be
-moved directly to the new resource types because their schemas and identities
-differ. Existing service accounts and keys can be imported using the commands
-above after removing their old Terraform ownership without destroying them.
+## Migrating a legacy API key
+
+This provider version removes the `zillizcloud_api_key` resource. Before upgrading,
+identify the service account ID and key ID for each legacy key, and securely
+retain any key value you still need. Import cannot recover the secret.
+
+With the previous provider version still selected, back up your state securely
+and use `terraform state rm zillizcloud_api_key.example` for each legacy address.
+This releases Terraform ownership while keeping the remote key. Replace the
+legacy configuration and any references to it before running another apply.
+Upgrade the provider, then import the existing service account (if not already
+managed) and its key using the import formats above. Review the plan for
+unexpected replacements or permission changes before applying.
 
 ## Updating an earlier SA configuration
 
