@@ -21,3 +21,5 @@ This guide provides a comprehensive overview of using Terraform with Zilliz Clou
 
 By leveraging Terraform and the Zilliz Cloud Terraform provider, you can streamline your Zilliz Cloud infrastructure management, promoting efficiency and consistency within your cloud deployments.
 
+
+* **Customer-Managed Encryption Keys**: Prepare authorization materials and register AWS, GCP and Azure keys: [Managing Customer-Managed Encryption Keys](./customer-managed-encryption-keys.md)

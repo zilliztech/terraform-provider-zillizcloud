@@ -1,0 +1,1 @@
+terraform import zillizcloud_customer_managed_encryption_key.example kms-example
