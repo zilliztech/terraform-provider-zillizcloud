@@ -102,6 +102,9 @@ jobs:
         run: go test -v ./internal/cluster   
         timeout-minutes: 10
 
+      - name: Run CMEK tests against in-process mock APIs
+        run: go test ./client ./internal/provider -run '^TestCMEK' -count=1
+
   # Run acceptance tests in a matrix with Terraform CLI versions
   test:
     # disable this job for now

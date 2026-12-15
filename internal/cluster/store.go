@@ -137,7 +137,7 @@ func (c *ClusterStoreImpl) Get(ctx context.Context, clusterId string) (*ClusterR
 			}
 			return cluster.Replica
 		}()),
-		AwsCseKeyArn:    types.StringValue(cluster.AwsCseKeyArn),
+		KeyIdentifier:   types.StringPointerValue(cluster.KeyIdentifier),
 		CuSettings:      cuSettings,
 		ReplicaSettings: replicaSettings,
 	}, nil
@@ -198,10 +198,14 @@ func (c *ClusterStoreImpl) Create(ctx context.Context, cluster *ClusterResourceM
 			}
 		}
 
-		// only for the byoc case
-		var awsCseKeyArn *string
-		if !cluster.AwsCseKeyArn.IsNull() && !cluster.AwsCseKeyArn.IsUnknown() {
-			awsCseKeyArn = conv.StringPtr(cluster.AwsCseKeyArn.ValueString())
+		// Dedicated clusters use the same key identifier on AWS, GCP and Azure.
+		var keyIdentifier *string
+		key := cluster.keyIdentifier()
+		if key.IsUnknown() {
+			return nil, fmt.Errorf("cluster key_identifier must be known before creation")
+		}
+		if !key.IsNull() && key.ValueString() != "" {
+			keyIdentifier = conv.StringPtr(key.ValueString())
 		}
 
 		params := zilliz.CreateClusterParams{
@@ -212,13 +216,13 @@ func (c *ClusterStoreImpl) Create(ctx context.Context, cluster *ClusterResourceM
 				}
 				return conv.StringPtr(cluster.Plan.ValueString())
 			}(),
-			ClusterName:  cluster.ClusterName.ValueString(),
-			CUType:       cluster.CuType.ValueString(),
-			ProjectId:    cluster.ProjectId.ValueString(),
-			Labels:       labels,
-			BucketInfo:   bucketInfo,
-			AwsCseKeyArn: awsCseKeyArn,
-			Version:      version,
+			ClusterName:   cluster.ClusterName.ValueString(),
+			CUType:        cluster.CuType.ValueString(),
+			ProjectId:     cluster.ProjectId.ValueString(),
+			Labels:        labels,
+			BucketInfo:    bucketInfo,
+			KeyIdentifier: keyIdentifier,
+			Version:       version,
 		}
 		if cluster.CuSettings != nil && !cluster.CuSettings.IsDynamicScalingNull() {
 			params.Autoscaling = &zilliz.AutoscalingConfig{

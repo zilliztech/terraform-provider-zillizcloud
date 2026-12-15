@@ -131,6 +131,7 @@ type ClusterResourceModel struct {
 	CuSettings           *CuSettings      `tfsdk:"cu_settings"`
 	ReplicaSettings      *ReplicaSettings `tfsdk:"replica_settings"`
 	BucketInfo           *BucketInfo      `tfsdk:"bucket_info"`
+	KeyIdentifier        types.String     `tfsdk:"key_identifier"`
 	AwsCseKeyArn         types.String     `tfsdk:"aws_cse_key_arn"`
 	Timeouts             timeouts.Value   `tfsdk:"timeouts"`
 }
@@ -198,6 +199,7 @@ func (c *ClusterResourceModel) populate(input *ClusterResourceModel) {
 	c.Replica = input.Replica
 	c.CuSize = input.CuSize
 	c.CuType = input.CuType
+	c.syncKeyIdentifier(input)
 
 	// only for free or serverless plan, set default value
 	plan := input.Plan.ValueString()
@@ -249,8 +251,8 @@ func (c *ClusterResourceModel) isBucketInfoChanged(other ClusterResourceModel) b
 	return !c.BucketInfo.Equal(other.BucketInfo)
 }
 
-func (c *ClusterResourceModel) isAwsCseKeyArnChanged(other ClusterResourceModel) bool {
-	return c.AwsCseKeyArn.ValueString() != other.AwsCseKeyArn.ValueString()
+func (c *ClusterResourceModel) isKeyIdentifierChanged(other ClusterResourceModel) bool {
+	return c.keyIdentifier().ValueString() != other.keyIdentifier().ValueString()
 }
 
 func (c *ClusterResourceModel) isStatusChangeRequired(other ClusterResourceModel) bool {

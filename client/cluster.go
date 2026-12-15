@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -241,8 +242,43 @@ type Cluster struct {
 	ProjectId            string            `json:"projectId"`
 	Labels               map[string]string `json:"labels,omitempty"`
 	Replica              int64             `json:"replica,omitempty"`
-	AwsCseKeyArn         string            `json:"keyIdentifier,omitempty"`
+	KeyIdentifier        *string           `json:"keyIdentifier,omitempty"`
 	Autoscaling          AutoscalingConfig `json:"autoscaling"`
+	// Deprecated: use KeyIdentifier. Both fields read the REST keyIdentifier value.
+	AwsCseKeyArn string `json:"-"`
+}
+
+func (c Cluster) MarshalJSON() ([]byte, error) {
+	type clusterJSON Cluster
+	var legacy *string
+	if c.AwsCseKeyArn != "" {
+		legacy = &c.AwsCseKeyArn
+	}
+	key, err := resolveClusterKeyIdentifier(c.KeyIdentifier, legacy)
+	if err != nil {
+		return nil, err
+	}
+	encoded := clusterJSON(c)
+	encoded.KeyIdentifier = key
+	return json.Marshal(encoded)
+}
+
+func (c *Cluster) UnmarshalJSON(data []byte) error {
+	type clusterJSON Cluster
+	decoded := clusterJSON(*c)
+	if decoded.KeyIdentifier == nil && decoded.AwsCseKeyArn != "" {
+		legacy := decoded.AwsCseKeyArn
+		decoded.KeyIdentifier = &legacy
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	decoded.AwsCseKeyArn = ""
+	if decoded.KeyIdentifier != nil {
+		decoded.AwsCseKeyArn = *decoded.KeyIdentifier
+	}
+	*c = Cluster(decoded)
+	return nil
 }
 
 type AutoscalingPolicy struct {
@@ -294,19 +330,57 @@ func (c *Client) DescribeClusterContext(ctx context.Context, clusterId string) (
 }
 
 type CreateClusterParams struct {
-	Plan         *string                  `json:"plan,omitempty"`
-	ClusterName  string                   `json:"clusterName"`
-	CUSize       *int                     `json:"cuSize,omitempty"`
-	CUType       string                   `json:"cuType"`
-	ProjectId    string                   `json:"projectId"`
-	RegionId     string                   `json:"regionId"`
-	Replica      *int                     `json:"replica,omitempty"`
-	Autoscaling  *AutoscalingConfig       `json:"autoscaling,omitempty"`
-	Labels       map[string]string        `json:"labels,omitempty"`
-	BucketInfo   *BucketInfo              `json:"bucketInfo,omitempty"`
-	AwsCseKeyArn *string                  `json:"keyIdentifier,omitempty"`
-	Version      *ClusterVersionSelection `json:"version,omitempty"`
+	Plan          *string                  `json:"plan,omitempty"`
+	ClusterName   string                   `json:"clusterName"`
+	CUSize        *int                     `json:"cuSize,omitempty"`
+	CUType        string                   `json:"cuType"`
+	ProjectId     string                   `json:"projectId"`
+	RegionId      string                   `json:"regionId"`
+	Replica       *int                     `json:"replica,omitempty"`
+	Autoscaling   *AutoscalingConfig       `json:"autoscaling,omitempty"`
+	Labels        map[string]string        `json:"labels,omitempty"`
+	BucketInfo    *BucketInfo              `json:"bucketInfo,omitempty"`
+	KeyIdentifier *string                  `json:"keyIdentifier,omitempty"`
+	Version       *ClusterVersionSelection `json:"version,omitempty"`
+	// Deprecated: use KeyIdentifier. Requests still send only REST keyIdentifier.
+	AwsCseKeyArn *string `json:"-"`
 }
+
+func (p CreateClusterParams) MarshalJSON() ([]byte, error) {
+	type paramsJSON CreateClusterParams
+	key, err := resolveClusterKeyIdentifier(p.KeyIdentifier, p.AwsCseKeyArn)
+	if err != nil {
+		return nil, err
+	}
+	encoded := paramsJSON(p)
+	encoded.KeyIdentifier = key
+	return json.Marshal(encoded)
+}
+
+func (p *CreateClusterParams) UnmarshalJSON(data []byte) error {
+	type paramsJSON CreateClusterParams
+	decoded := paramsJSON(*p)
+	if decoded.KeyIdentifier == nil {
+		decoded.KeyIdentifier = decoded.AwsCseKeyArn
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	decoded.AwsCseKeyArn = decoded.KeyIdentifier
+	*p = CreateClusterParams(decoded)
+	return nil
+}
+
+func resolveClusterKeyIdentifier(key, legacy *string) (*string, error) {
+	if key == nil {
+		return legacy, nil
+	}
+	if legacy != nil && *key != *legacy {
+		return nil, fmt.Errorf("KeyIdentifier and AwsCseKeyArn must match when both are set")
+	}
+	return key, nil
+}
+
 type BucketInfo struct {
 	BucketName string  `json:"bucketName"`
 	Prefix     *string `json:"prefix,omitempty"`

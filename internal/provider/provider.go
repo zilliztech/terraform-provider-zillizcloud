@@ -194,12 +194,17 @@ func (p *ZillizProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewEndpointResource,
 		NewEndpointWhitelistResource,
 		NewVolumeResource,
+		NewCustomerManagedEncryptionKeyResource,
+		NewCustomerManagedEncryptionKeyAuthorizationResource,
 	}
 }
 
 func (p *ZillizProvider) DataSources(ctx context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewCloudProvidersDataSource,
+		NewCustomerManagedEncryptionKeyDataSource,
+		NewCustomerManagedEncryptionKeysDataSource,
+		NewCustomerManagedEncryptionKeyValidationDataSource,
 		NewServiceAccountDataSource,
 		NewServiceAccountsDataSource,
 		NewServiceAccountKeyDataSource,
