@@ -1121,11 +1121,11 @@ func TestCMEKTerraformMalformedIdentityRejectedBeforeDelete(t *testing.T) {
 		wantError   string
 	}{
 		{
-			name:   "AWS malformed role_arn",
-			region: "aws-us-east-2",
-			validCred: `role_arn = "arn:aws:iam::123456789012:role/cmek"`,
+			name:        "AWS malformed role_arn",
+			region:      "aws-us-east-2",
+			validCred:   `role_arn = "arn:aws:iam::123456789012:role/cmek"`,
 			invalidCred: `role_arn = "bad-role"`,
-			wantError: "Invalid AWS IAM role ARN",
+			wantError:   "Invalid AWS IAM role ARN",
 		},
 		{
 			name:   "Azure malformed client_id",
