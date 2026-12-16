@@ -1,13 +1,15 @@
 # Configuring Client-Side Encryption (CSE) for BYOC Clusters
 
-This guide demonstrates how to configure Client-Side Encryption (CSE) for your Bring Your Own Cloud (BYOC) infrastructure using Terraform.
+This guide demonstrates how to configure Client-Side Encryption (CSE) for AWS Bring Your Own Cloud (BYOC) infrastructure using Terraform. For AWS, GCP and Azure Dedicated clusters using CMEK integrations, see [Managing Customer-Managed Encryption Keys](./customer-managed-encryption-keys.md).
+
+`key_identifier` is the recommended cluster attribute and maps to REST `keyIdentifier`. The legacy `aws_cse_key_arn` remains supported as an alias. If both are configured, they must match; switching aliases with the same key does not change encryption or recreate the cluster.
 
 CSE requires two steps:
 
 1. **Configure CSE infrastructure in the BYOC project** - Set up the necessary roles and default KMS key that enables CSE capability
-2. **Opt-in individual clusters to use CSE** - Specify `aws_cse_key_arn` on clusters that should use encryption
+2. **Opt-in individual clusters to use CSE** - Specify `key_identifier` on clusters that should use encryption
 
-**Important**: Clusters do NOT use CSE by default. Each cluster must explicitly opt-in by specifying an `aws_cse_key_arn`. Different clusters within the same project can choose whether to use CSE or not.
+**Important**: Clusters do NOT use CSE by default. Each new cluster must explicitly opt-in by specifying a `key_identifier`. Different clusters within the same project can choose whether to use CSE or not.
 
 By enabling CSE, you can encrypt your data using your own KMS keys, providing enhanced security and control over your encryption keys.
 
@@ -38,12 +40,12 @@ The CSE infrastructure is automatically configured during the BYOC project creat
 
 #### 2. Cluster CSE Opt-In (Per-Cluster)
 
-Each cluster must explicitly opt-in to use CSE by specifying an `aws_cse_key_arn`. This allows flexibility:
+Each cluster must explicitly opt-in to use CSE by specifying a `key_identifier`. This allows flexibility:
 
 - **Selective Encryption**: Only clusters that need encryption use it
 - **Different Keys**: Different clusters can use different KMS keys for data segregation
 - **Mixed Mode**: Within the same project, some clusters use CSE while others don't
-- **No Default Encryption**: Clusters without `aws_cse_key_arn` will NOT use CSE
+- **Explicit Selection**: New clusters without a key selection do not use CSE. Omitting both key attributes from an existing encrypted cluster preserves its key.
 
 ### AWS KMS Key ARN Format
 
@@ -60,9 +62,9 @@ arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012
 
 ### Important Constraints
 
-- **BYOC Only**: CSE configuration is only applicable to BYOC projects and clusters
-- **Immutable**: Once configured, CSE settings cannot be changed. Any attempt to modify CSE configuration after creation will require resource replacement.
-- **Create-time Configuration**: CSE must be specified during resource creation
+- **Scope**: This guide covers AWS BYOC infrastructure. The cluster `key_identifier` also supports AWS, GCP and Azure Dedicated clusters with an available CMEK integration in the same project and region.
+- **Immutable**: A cluster key cannot be changed, cleared or added after creation. The provider rejects these changes; using a different key requires a new cluster and a planned data migration.
+- **Create-time Configuration**: CSE must be specified during resource creation. Choose a cluster version that supports CMEK in the target region.
 - **Optional**: If not specified, standard encryption methods will be used
 
 ## Configuration Examples
@@ -114,7 +116,7 @@ Now you can create clusters. Each cluster independently decides whether to use C
 
 #### Example A: Cluster WITHOUT CSE (Default Behavior)
 
-This cluster will NOT use encryption, even though the project has CSE configured:
+This new cluster uses standard encryption without CSE, even though the project has CSE configured:
 
 ```hcl
 resource "zillizcloud_cluster" "cluster_without_cse" {
@@ -125,7 +127,7 @@ resource "zillizcloud_cluster" "cluster_without_cse" {
   cu_type      = "Performance-optimized"
   project_id   = zillizcloud_byoc_i_project.aws_project_with_cse.id
 
-  # No aws_cse_key_arn specified = No CSE encryption
+  # No key selection on a new cluster = No CSE encryption
 }
 ```
 
@@ -143,7 +145,7 @@ resource "zillizcloud_cluster" "cluster_with_default_cse" {
   project_id      = zillizcloud_byoc_i_project.aws_project_with_cse.id
 
   # Opt-in to CSE using the project's default key
-  aws_cse_key_arn = "arn:aws:kms:us-west-2:123456789012:key/default-cse-key-id"
+  key_identifier = "arn:aws:kms:us-west-2:123456789012:key/default-cse-key-id"
 }
 ```
 
@@ -170,25 +172,11 @@ Ensure your Zilliz Cloud BYOC infrastructure has permissions to use the KMS key.
 
 ## Common Errors and Troubleshooting
 
-### Error: "Cannot change CSE key ARN after cluster is created"
+### Error: Cannot change the cluster encryption key after creation
 
-**Cause**: You attempted to modify the `aws_cse_key_arn` attribute after the cluster was already created.
+**Cause**: You attempted to modify the `key_identifier` attribute after the cluster was already created.
 
-**Solution**: The CSE key configuration is immutable. If you need to use a different KMS key:
-
-1. Destroy the existing cluster:
-   ```bash
-   terraform destroy -target=zillizcloud_cluster.your_cluster_name
-   ```
-
-2. Update the `aws_cse_key_arn` in your Terraform configuration
-
-3. Recreate the cluster:
-   ```bash
-   terraform apply
-   ```
-
-**Note**: This will result in data loss. Ensure you have backups before destroying the cluster.
+**Solution**: Create a new cluster with the desired key, migrate and verify its data, then retire the old cluster according to your data retention requirements. Removing the key attributes from configuration does not detach the key or disable CSE on an existing encrypted cluster. Keep the old key and its registration available while the old cluster uses them.
 
 ### Error: "Invalid KMS key ARN format"
 

@@ -384,7 +384,7 @@ func testAccClusterResourceAwsCseKeyArn(t *testing.T) {
 						aws_cse_key_arn = "arn:aws:kms:us-west-2:123456789012:key/changed-key-arn-00000000000000000"
 					}
 				`,
-				ExpectError: regexp.MustCompile(`Cannot change AWS CSE key ARN after cluster is created`),
+				ExpectError: regexp.MustCompile(`Cannot change cluster encryption key`),
 			},
 		},
 	})

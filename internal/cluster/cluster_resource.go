@@ -43,10 +43,12 @@ const (
 
 // Ensure provider defined types fully satisfy framework interfaces.
 var (
-	_ resource.Resource                = &ClusterResource{}
-	_ resource.ResourceWithConfigure   = &ClusterResource{}
-	_ resource.ResourceWithImportState = &ClusterResource{}
-	_ resource.ResourceWithModifyPlan  = &ClusterResource{}
+	_ resource.Resource                   = &ClusterResource{}
+	_ resource.ResourceWithConfigure      = &ClusterResource{}
+	_ resource.ResourceWithImportState    = &ClusterResource{}
+	_ resource.ResourceWithModifyPlan     = &ClusterResource{}
+	_ resource.ResourceWithValidateConfig = &ClusterResource{}
+	_ resource.ResourceWithUpgradeState   = &ClusterResource{}
 )
 
 func NewClusterResource() resource.Resource {
@@ -81,6 +83,7 @@ func (r *ClusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 	version := versionSelectionSchema("Milvus version selected when creating a Dedicated cluster. Adding, removing, or changing this selection on an existing cluster plans a replacement that can delete cluster data. Keep it unset for existing or imported clusters that should be preserved. Use the cluster upgrade workflow to change their running version.", "GA", "PUBLIC_PREVIEW")
 	version.PlanModifiers = []planmodifier.Object{objectplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
+		Version:             1,
 		MarkdownDescription: "Cluster resource. If 'plan', 'cu_size' and 'cu_type' are not specified, then a free cluster is created.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -342,12 +345,15 @@ func (r *ClusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 					},
 				},
 			},
-			"aws_cse_key_arn": schema.StringAttribute{
-				MarkdownDescription: "The ARN of the AWS KMS key used for client-side encryption (CSE). Only used for BYOC clusters. Immutable after creation.",
+			"key_identifier": schema.StringAttribute{
+				MarkdownDescription: "Encryption key identifier for a Dedicated cluster: an AWS KMS key ARN, GCP CryptoKey resource name, or versionless Azure AES Key Vault key URL. The key must be registered as an AVAILABLE CMEK integration in the same project and region. Supported for SaaS and BYOC subject to backend eligibility. Immutable after creation; omit both key fields on an existing cluster to preserve its key during in-place updates. When replacing an encrypted cluster (for example on version or project changes), explicitly set key_identifier (or \"\" to create an unencrypted replacement). The legacy aws_cse_key_arn alias is retained in state with the same value. When importing, the key can only be recovered if the cluster API returns it.",
 				Optional:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Computed:            true,
+			},
+			"aws_cse_key_arn": schema.StringAttribute{
+				MarkdownDescription: "Legacy alias for key_identifier. Existing configurations and state remain supported for all clouds. Prefer key_identifier for new configurations. If both fields are configured they must match; switching field names for the same key does not change the cluster. The effective key is immutable after creation.",
+				Optional:            true,
+				Computed:            true,
 			},
 			"bucket_info": schema.SingleNestedAttribute{
 				MarkdownDescription: "Bucket information for the cluster. Only used for BYOC clusters.",
@@ -385,15 +391,76 @@ func (r *ClusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	if req.Plan.Raw.IsNull() {
 		return
 	}
+	var config ClusterResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(validateClusterKeyIdentifiers(config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	versionPath := path.Root("version")
 	var version types.Object
 	var plan types.String
+	var planProject types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, versionPath, &version)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("plan"), &plan)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("project_id"), &planProject)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	var state ClusterResourceModel
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		var stateVersion types.Object
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, versionPath, &stateVersion)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// Attribute RequiresReplace modifiers run outside ModifyPlan's response slice,
+		// so check the replacement-triggering attributes directly. When replacing an
+		// encrypted cluster, Terraform re-plans Create with null state, which would
+		// silently drop the CMEK key if both key fields were omitted.
+		replacing := len(resp.RequiresReplace) > 0 || !state.ProjectId.Equal(planProject) || !stateVersion.Equal(version)
+		stateKey := state.keyIdentifier()
+		if replacing && !stateKey.IsNull() && !stateKey.IsUnknown() && stateKey.ValueString() != "" &&
+			config.KeyIdentifier.IsNull() && config.AwsCseKeyArn.IsNull() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("key_identifier"),
+				"Cluster replacement requires explicit encryption key choice",
+				"This cluster currently uses a customer-managed encryption key, but neither key_identifier nor aws_cse_key_arn is configured. Replacing the cluster without setting a key would create an unencrypted cluster. Set key_identifier to the key for the replacement cluster, or set key_identifier = \"\" to replace it without a customer-managed encryption key.",
+			)
+			return
+		}
+	}
+	key := config.keyIdentifier()
+	if config.KeyIdentifier.IsUnknown() || config.AwsCseKeyArn.IsUnknown() {
+		key = types.StringUnknown()
+	}
+	if config.KeyIdentifier.IsNull() && config.AwsCseKeyArn.IsNull() {
+		key = types.StringNull()
+		if !req.State.Raw.IsNull() {
+			key = state.keyIdentifier()
+		}
+	}
+	// Key changes cannot be rejected here: project/version changes or an
+	// explicit replacement may legitimately create a different cluster. Update
+	// rejects in-place key changes before making any remote writes.
+	// Never resolve an explicitly unknown input from its alias. Terraform must
+	// check both configured values again after their references are resolved.
+	canonical, legacy := key, key
+	if !config.KeyIdentifier.IsNull() {
+		canonical = config.KeyIdentifier
+	}
+	if !config.AwsCseKeyArn.IsNull() {
+		legacy = config.AwsCseKeyArn
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("key_identifier"), canonical)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("aws_cse_key_arn"), legacy)...)
+
 	if !version.IsNull() && !version.IsUnknown() && (plan.ValueString() == FreePlan || plan.ValueString() == ServerlessPlan) {
 		resp.Diagnostics.AddAttributeError(versionPath, "Version selection requires a Dedicated cluster",
 			"Choose a Dedicated plan or omit the version.")
@@ -545,6 +612,7 @@ func (r *ClusterResource) Create(ctx context.Context, req resource.CreateRequest
 		resp.Diagnostics.Append(diags...)
 		return
 	}
+	resp.Diagnostics.Append(validateClusterKeyIdentifiers(tfPlan)...)
 	resp.Diagnostics.Append(validateAutoscalingSettings(tfPlan)...)
 	resp.Diagnostics.Append(validateReplicaPlan(tfPlan)...)
 	if resp.Diagnostics.HasError() {
@@ -558,7 +626,13 @@ func (r *ClusterResource) Create(ctx context.Context, req resource.CreateRequest
 		tfPlan.CuSize = tfPlan.CuSettings.DynamicScaling.Min
 	}
 
+	if tfPlan.keyIdentifier().IsUnknown() {
+		resp.Diagnostics.AddError("Unknown cluster encryption key", "The effective key_identifier must be known before creating the cluster.")
+		return
+	}
 	tfState := tfPlan
+	tfState.KeyIdentifier = tfPlan.keyIdentifier()
+	tfState.AwsCseKeyArn = tfState.KeyIdentifier
 
 	tfState.completeForFreeOrServerless(&tfPlan)
 	tfState.setUnknown()
@@ -602,6 +676,7 @@ func (r *ClusterResource) tryBestUpdateStatesAfterCreation(ctx context.Context, 
 	// The create response has no running version. Keep a known null until a describe succeeds.
 	state.MilvusVersion = types.StringNull()
 	if newState != nil {
+		state.syncKeyIdentifier(newState)
 		state.Status = newState.Status
 		state.MilvusVersion = newState.MilvusVersion
 		state.ConnectAddress = newState.ConnectAddress
@@ -694,6 +769,7 @@ func (r *ClusterResource) Read(ctx context.Context, req resource.ReadRequest, re
 	state.Replica = cluster.Replica
 	state.CuSize = cluster.CuSize
 	state.CuType = cluster.CuType
+	state.syncKeyIdentifier(cluster)
 
 	// Sync autoscaling settings from API unconditionally so drift detection
 	// works in all directions: console adds, console changes, console removes.
@@ -973,6 +1049,17 @@ func (r *ClusterResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
+	resp.Diagnostics.Append(validateClusterKeyIdentifiers(plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.keyIdentifier().IsUnknown() || plan.isKeyIdentifierChanged(state) {
+		resp.Diagnostics.AddError("Cannot change cluster encryption key", "The key_identifier (or legacy aws_cse_key_arn alias) is immutable after cluster creation.")
+		return
+	}
+	state.KeyIdentifier = plan.keyIdentifier()
+	state.AwsCseKeyArn = state.KeyIdentifier
+
 	cuSizeChanged := plan.isCuSizeChanged(state) && plan.isCuSettingsDisabled()
 	replicaChanged := plan.isReplicaChanged(state) && plan.isReplicaSettingsDisabled()
 
@@ -1032,11 +1119,6 @@ func (r *ClusterResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	if plan.isBucketInfoChanged(state) {
 		resp.Diagnostics.AddError("Invalid configuration change", "Cannot change bucket info after cluster is created")
-		return
-	}
-
-	if plan.isAwsCseKeyArnChanged(state) {
-		resp.Diagnostics.AddError("Invalid configuration change", "Cannot change AWS CSE key ARN after cluster is created")
 		return
 	}
 

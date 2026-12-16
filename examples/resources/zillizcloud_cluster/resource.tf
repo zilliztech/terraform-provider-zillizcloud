@@ -110,3 +110,40 @@ resource "zillizcloud_cluster" "private_only_cluster" {
   project_id             = data.zillizcloud_project.default.id
   public_address_enabled = false
 }
+
+# Use an AVAILABLE Azure CMEK integration registered in the target project and region.
+# Its key_identifier must be a versionless URL: https://<vault>.vault.azure.net/keys/<key>.
+variable "azure_cmek_integration_id" {
+  type        = string
+  description = "ID of an existing Azure CMEK integration."
+}
+
+variable "azure_cmek_cluster_version" {
+  type = object({
+    milvus_version = string
+    channel        = string
+  })
+  description = "A Milvus version and channel supporting CMEK in the integration's region."
+}
+
+data "zillizcloud_customer_managed_encryption_key" "azure" {
+  id = var.azure_cmek_integration_id
+
+  lifecycle {
+    postcondition {
+      condition     = self.status == "AVAILABLE"
+      error_message = "The Azure CMEK integration must be AVAILABLE before creating the cluster."
+    }
+  }
+}
+
+resource "zillizcloud_cluster" "azure_cmek_cluster" {
+  cluster_name   = "Azure-CMEK-cluster"
+  project_id     = data.zillizcloud_customer_managed_encryption_key.azure.project_id
+  region_id      = data.zillizcloud_customer_managed_encryption_key.azure.region_id
+  key_identifier = data.zillizcloud_customer_managed_encryption_key.azure.key_identifier
+  plan           = "Enterprise"
+  cu_size        = 1
+  cu_type        = "Performance-optimized"
+  version        = var.azure_cmek_cluster_version
+}

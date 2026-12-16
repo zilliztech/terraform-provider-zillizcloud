@@ -163,7 +163,10 @@ data "zillizcloud_cluster_versions" "available" {
 				PreventPostDestroyRefresh: true,
 			}}
 			if explicit {
-				selection = `version = { milvus_version = "2.6.x", channel = "GA" }`
+				selection = `
+  version         = { milvus_version = "2.6.x", channel = "GA" }
+  aws_cse_key_arn = "arn:aws:kms:us-east-2:123456789012:key/test"
+`
 			} else {
 				steps = append(steps, resource.TestStep{
 					ResourceName:            "zillizcloud_cluster.test",
