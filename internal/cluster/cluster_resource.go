@@ -346,7 +346,7 @@ func (r *ClusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 				},
 			},
 			"key_identifier": schema.StringAttribute{
-				MarkdownDescription: "Encryption key identifier for a Dedicated cluster: an AWS KMS key ARN, GCP CryptoKey resource name, or versionless Azure AES Key Vault key URL. The key must be registered as an AVAILABLE CMEK integration in the same project and region. Supported for SaaS and BYOC subject to backend eligibility. Immutable after creation; omit both key fields on an existing cluster to preserve its key. The legacy aws_cse_key_arn alias is retained in state with the same value. When importing, the key can only be recovered if the cluster API returns it.",
+				MarkdownDescription: "Encryption key identifier for a Dedicated cluster: an AWS KMS key ARN, GCP CryptoKey resource name, or versionless Azure AES Key Vault key URL. The key must be registered as an AVAILABLE CMEK integration in the same project and region. Supported for SaaS and BYOC subject to backend eligibility. Immutable after creation; omit both key fields on an existing cluster to preserve its key during in-place updates. When replacing an encrypted cluster (for example on version or project changes), explicitly set key_identifier (or \"\" to create an unencrypted replacement). The legacy aws_cse_key_arn alias is retained in state with the same value. When importing, the key can only be recovered if the cluster API returns it.",
 				Optional:            true,
 				Computed:            true,
 			},
@@ -401,10 +401,38 @@ func (r *ClusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		return
 	}
 
+	versionPath := path.Root("version")
+	var version types.Object
+	var plan types.String
+	var planProject types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, versionPath, &version)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("plan"), &plan)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("project_id"), &planProject)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var state ClusterResourceModel
 	if !req.State.Raw.IsNull() {
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		var stateVersion types.Object
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, versionPath, &stateVersion)...)
 		if resp.Diagnostics.HasError() {
+			return
+		}
+		// Attribute RequiresReplace modifiers run outside ModifyPlan's response slice,
+		// so check the replacement-triggering attributes directly. When replacing an
+		// encrypted cluster, Terraform re-plans Create with null state, which would
+		// silently drop the CMEK key if both key fields were omitted.
+		replacing := len(resp.RequiresReplace) > 0 || !state.ProjectId.Equal(planProject) || !stateVersion.Equal(version)
+		stateKey := state.keyIdentifier()
+		if replacing && !stateKey.IsNull() && !stateKey.IsUnknown() && stateKey.ValueString() != "" &&
+			config.KeyIdentifier.IsNull() && config.AwsCseKeyArn.IsNull() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("key_identifier"),
+				"Cluster replacement requires explicit encryption key choice",
+				"This cluster currently uses a customer-managed encryption key, but neither key_identifier nor aws_cse_key_arn is configured. Replacing the cluster without setting a key would create an unencrypted cluster. Set key_identifier to the key for the replacement cluster, or set key_identifier = \"\" to replace it without a customer-managed encryption key.",
+			)
 			return
 		}
 	}
@@ -433,14 +461,6 @@ func (r *ClusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("key_identifier"), canonical)...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("aws_cse_key_arn"), legacy)...)
 
-	versionPath := path.Root("version")
-	var version types.Object
-	var plan types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, versionPath, &version)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("plan"), &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	if !version.IsNull() && !version.IsUnknown() && (plan.ValueString() == FreePlan || plan.ValueString() == ServerlessPlan) {
 		resp.Diagnostics.AddAttributeError(versionPath, "Version selection requires a Dedicated cluster",
 			"Choose a Dedicated plan or omit the version.")

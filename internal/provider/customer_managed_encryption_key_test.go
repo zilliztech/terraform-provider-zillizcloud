@@ -1111,3 +1111,85 @@ output "legacy_permission" {
 	require.Zero(t, api.prepares, "plan, refresh, no-op apply and destroy must preserve the saved snapshot without POST")
 	require.Empty(t, api.requests)
 }
+
+func TestCMEKTerraformMalformedIdentityRejectedBeforeDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		region      string
+		validCred   string
+		invalidCred string
+		wantError   string
+	}{
+		{
+			name:   "AWS malformed role_arn",
+			region: "aws-us-east-2",
+			validCred: `role_arn = "arn:aws:iam::123456789012:role/cmek"`,
+			invalidCred: `role_arn = "bad-role"`,
+			wantError: "Invalid AWS IAM role ARN",
+		},
+		{
+			name:   "Azure malformed client_id",
+			region: "az-eastus",
+			validCred: `client_id = "11111111-1111-1111-1111-111111111111"
+    tenant_id = "22222222-2222-2222-2222-222222222222"`,
+			invalidCred: `client_id = "not-a-uuid"
+    tenant_id = "22222222-2222-2222-2222-222222222222"`,
+			wantError: "Invalid Azure identity UUID",
+		},
+		{
+			name:   "Azure malformed tenant_id",
+			region: "az-eastus",
+			validCred: `client_id = "11111111-1111-1111-1111-111111111111"
+    tenant_id = "22222222-2222-2222-2222-222222222222"`,
+			invalidCred: `client_id = "11111111-1111-1111-1111-111111111111"
+    tenant_id = "bad-tenant"`,
+			wantError: "Invalid Azure identity UUID",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, server, _ := newCmekTestAPI(t)
+			key := cmekSampleKey(tc.region, false)
+			makeConfig := func(cred string) string {
+				return cmekProviderConfig(server.URL) + fmt.Sprintf(`resource "zillizcloud_customer_managed_encryption_key" "test" {
+  project_id     = "proj-test"
+  region_id      = %q
+  key_identifier = %q
+  external_cred = {
+    %s
+  }
+}
+`, tc.region, key, cred)
+			}
+
+			deletesDuringMalformedStep := 0
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: TestAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: makeConfig(tc.validCred),
+						Check:  resource.TestCheckResourceAttr("zillizcloud_customer_managed_encryption_key.test", "id", "kms-1"),
+					},
+					{
+						Config:      makeConfig(tc.invalidCred),
+						ExpectError: regexp.MustCompile(tc.wantError),
+					},
+					{
+						PreConfig: func() {
+							api.mu.Lock()
+							deletesDuringMalformedStep = api.deletes
+							api.mu.Unlock()
+						},
+						Config:   makeConfig(tc.validCred),
+						PlanOnly: true,
+					},
+				},
+			})
+
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			require.Zero(t, deletesDuringMalformedStep, "malformed identity must fail at validate/plan time with zero DELETE calls")
+			require.Equal(t, 1, api.creates, "only initial registration should be created")
+			require.Equal(t, 1, api.deletes, "only final test teardown should delete the registration")
+		})
+	}
+}

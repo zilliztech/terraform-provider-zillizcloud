@@ -246,6 +246,9 @@ type Cluster struct {
 	Autoscaling          AutoscalingConfig `json:"autoscaling"`
 	// Deprecated: use KeyIdentifier. Both fields read the REST keyIdentifier value.
 	AwsCseKeyArn string `json:"-"`
+	// decodedKey records the key copied into both aliases during UnmarshalJSON so
+	// single-alias updates after decode do not conflict with the untouched alias.
+	decodedKey *string
 }
 
 func (c Cluster) MarshalJSON() ([]byte, error) {
@@ -253,8 +256,10 @@ func (c Cluster) MarshalJSON() ([]byte, error) {
 	var legacy *string
 	if c.AwsCseKeyArn != "" {
 		legacy = &c.AwsCseKeyArn
+	} else if c.decodedKey != nil && *c.decodedKey == "" {
+		legacy = c.decodedKey
 	}
-	key, err := resolveClusterKeyIdentifier(c.KeyIdentifier, legacy)
+	key, err := resolveClusterKeyIdentifier(c.KeyIdentifier, legacy, c.decodedKey)
 	if err != nil {
 		return nil, err
 	}
@@ -274,8 +279,14 @@ func (c *Cluster) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	decoded.AwsCseKeyArn = ""
+	decoded.decodedKey = nil
 	if decoded.KeyIdentifier != nil {
-		decoded.AwsCseKeyArn = *decoded.KeyIdentifier
+		val := *decoded.KeyIdentifier
+		keyCopy := val
+		snapCopy := val
+		decoded.KeyIdentifier = &keyCopy
+		decoded.AwsCseKeyArn = val
+		decoded.decodedKey = &snapCopy
 	}
 	*c = Cluster(decoded)
 	return nil
@@ -344,11 +355,14 @@ type CreateClusterParams struct {
 	Version       *ClusterVersionSelection `json:"version,omitempty"`
 	// Deprecated: use KeyIdentifier. Requests still send only REST keyIdentifier.
 	AwsCseKeyArn *string `json:"-"`
+	// decodedKey records the key copied into both aliases during UnmarshalJSON so
+	// single-alias updates after decode do not conflict with the untouched alias.
+	decodedKey *string
 }
 
 func (p CreateClusterParams) MarshalJSON() ([]byte, error) {
 	type paramsJSON CreateClusterParams
-	key, err := resolveClusterKeyIdentifier(p.KeyIdentifier, p.AwsCseKeyArn)
+	key, err := resolveClusterKeyIdentifier(p.KeyIdentifier, p.AwsCseKeyArn, p.decodedKey)
 	if err != nil {
 		return nil, err
 	}
@@ -366,12 +380,39 @@ func (p *CreateClusterParams) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	decoded.AwsCseKeyArn = decoded.KeyIdentifier
+	decoded.AwsCseKeyArn = nil
+	decoded.decodedKey = nil
+	if decoded.KeyIdentifier != nil {
+		val := *decoded.KeyIdentifier
+		keyCopy := val
+		legacyCopy := val
+		snapCopy := val
+		decoded.KeyIdentifier = &keyCopy
+		decoded.AwsCseKeyArn = &legacyCopy
+		decoded.decodedKey = &snapCopy
+	}
 	*p = CreateClusterParams(decoded)
 	return nil
 }
 
-func resolveClusterKeyIdentifier(key, legacy *string) (*string, error) {
+func stringPtrEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func resolveClusterKeyIdentifier(key, legacy, decoded *string) (*string, error) {
+	if decoded != nil {
+		keyUnchanged := stringPtrEqual(key, decoded)
+		legacyUnchanged := stringPtrEqual(legacy, decoded)
+		if keyUnchanged && !legacyUnchanged {
+			return legacy, nil
+		}
+		if legacyUnchanged && !keyUnchanged {
+			return key, nil
+		}
+	}
 	if key == nil {
 		return legacy, nil
 	}

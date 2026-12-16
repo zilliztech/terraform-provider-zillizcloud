@@ -357,3 +357,122 @@ func TestTerraformClusterReplacementAcceptsNewKey(t *testing.T) {
 		})
 	}
 }
+
+func TestTerraformClusterReplacementOmittedKeyGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trigger string
+	}{
+		{name: "same project version change", trigger: "version"},
+		{name: "cross project change", trigger: "project_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var creates, deletes int
+			var createKeys []string
+			clusters := make(map[string]map[string]any)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method == http.MethodPost && r.URL.Path == "/v2/clusters/createDedicated" {
+					var body struct {
+						Project string  `json:"projectId"`
+						Key     *string `json:"keyIdentifier"`
+						Version *struct {
+							MilvusVersion string `json:"milvusVersion"`
+						} `json:"version"`
+					}
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					creates++
+					key := ""
+					if body.Key != nil {
+						key = *body.Key
+					}
+					createKeys = append(createKeys, key)
+					id := fmt.Sprintf("in01-guard-%d", creates)
+					version := "2.6.x"
+					if body.Version != nil {
+						version = body.Version.MilvusVersion
+					}
+					cluster := map[string]any{
+						"clusterId": id, "clusterName": "key-test", "projectId": body.Project,
+						"regionId": "aws-us-east-2", "plan": "Enterprise", "cuType": "Performance-optimized",
+						"cuSize": 1, "replica": 1, "status": "RUNNING", "milvusVersion": version,
+					}
+					if key != "" {
+						cluster["keyIdentifier"] = key
+					}
+					clusters[id] = cluster
+					writeVersionTestResponse(t, w, map[string]string{"clusterId": id, "username": "db_admin", "password": "test", "prompt": "created"})
+					return
+				}
+				parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v2/clusters/"), "/")
+				cluster, exists := clusters[parts[0]]
+				if r.Method == http.MethodGet && len(parts) == 1 && exists {
+					writeVersionTestResponse(t, w, cluster)
+					return
+				}
+				if r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "labels" && exists {
+					writeVersionTestResponse(t, w, map[string]any{"labels": map[string]string{}})
+					return
+				}
+				if r.Method == http.MethodDelete && len(parts) == 2 && parts[1] == "drop" && exists {
+					deletes++
+					delete(clusters, parts[0])
+					writeVersionTestResponse(t, w, nil)
+					return
+				}
+				assert.Fail(t, "unexpected request", "%s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+
+			const oldKey = "arn:aws:kms:us-east-2:123456789012:key/old"
+			initialAttrs := fmt.Sprintf("key_identifier = %q\n  version = { milvus_version = \"2.6.x\", channel = \"GA\" }", oldKey)
+			omittedAttrs := `version = { milvus_version = "2.6.x", channel = "GA" }`
+			replaceOmitted := keyClusterConfig(server, "aws-us-east-2", `version = { milvus_version = "3.0.x", channel = "GA" }`)
+			replaceExplicitEmpty := keyClusterConfig(server, "aws-us-east-2", "key_identifier = \"\"\n  version = { milvus_version = \"3.0.x\", channel = \"GA\" }")
+			if tc.trigger == "project_id" {
+				replaceOmitted = strings.Replace(keyClusterConfig(server, "aws-us-east-2", omittedAttrs), `project_id     = "project-1"`, `project_id     = "project-2"`, 1)
+				replaceExplicitEmpty = strings.Replace(keyClusterConfig(server, "aws-us-east-2", "key_identifier = \"\"\n  "+omittedAttrs), `project_id     = "project-1"`, `project_id     = "project-2"`, 1)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: provider.TestAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: keyClusterConfig(server, "aws-us-east-2", initialAttrs)},
+					// Omitting both key fields preserves CMEK during in-place no-op plans.
+					{
+						Config: keyClusterConfig(server, "aws-us-east-2", omittedAttrs),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(keyClusterAddress, plancheck.ResourceActionNoop),
+						}},
+						Check: resource.TestCheckResourceAttr(keyClusterAddress, "key_identifier", oldKey),
+					},
+					// Triggering replacement while omitting key fields must fail at plan time before deleting the old cluster.
+					{
+						Config:      replaceOmitted,
+						ExpectError: regexp.MustCompile(`Cluster replacement requires explicit encryption key choice`),
+					},
+					// Explicitly opting out with key_identifier = "" allows replacing with an unencrypted cluster.
+					{
+						Config: replaceExplicitEmpty,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(keyClusterAddress, plancheck.ResourceActionDestroyBeforeCreate),
+						}},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(keyClusterAddress, "id", "in01-guard-2"),
+							resource.TestCheckResourceAttr(keyClusterAddress, "key_identifier", ""),
+							resource.TestCheckResourceAttr(keyClusterAddress, "aws_cse_key_arn", ""),
+						),
+					},
+				},
+			})
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, []string{oldKey, ""}, createKeys, "only initial encrypted create and explicit opt-out replacement should occur")
+			assert.Equal(t, 2, deletes, "old cluster deleted once on explicit replacement, plus test teardown")
+		})
+	}
+}

@@ -189,7 +189,82 @@ func TestCreateClusterKeyIdentifierJSONPreservesFields(t *testing.T) {
 	var decoded CreateClusterParams
 	require.NoError(t, json.Unmarshal(payload, &decoded))
 	params.KeyIdentifier = params.AwsCseKeyArn
+	params.decodedKey = params.AwsCseKeyArn
 	require.Equal(t, params, decoded)
+}
+
+func TestClusterKeyIdentifierJSONRoundTripSingleAliasMutation(t *testing.T) {
+	const initialKey = "arn:aws:kms:us-west-2:123456789012:key/initial"
+	const updatedKey = "arn:aws:kms:us-west-2:123456789012:key/updated"
+	const conflictKey = "arn:aws:kms:us-west-2:123456789012:key/conflict"
+	raw := []byte(`{"projectId":"proj","regionId":"aws-us-west-2","keyIdentifier":"` + initialKey + `"}`)
+
+	t.Run("CreateClusterParams legacy update", func(t *testing.T) {
+		var params CreateClusterParams
+		require.NoError(t, json.Unmarshal(raw, &params))
+		params.AwsCseKeyArn = conv.StringPtr(updatedKey)
+		payload, err := json.Marshal(params)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, conv.StringPtr(updatedKey))
+	})
+
+	t.Run("CreateClusterParams legacy clear", func(t *testing.T) {
+		var params CreateClusterParams
+		require.NoError(t, json.Unmarshal(raw, &params))
+		params.AwsCseKeyArn = nil
+		payload, err := json.Marshal(params)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, nil)
+	})
+
+	t.Run("CreateClusterParams canonical update", func(t *testing.T) {
+		var params CreateClusterParams
+		require.NoError(t, json.Unmarshal(raw, &params))
+		params.KeyIdentifier = conv.StringPtr(updatedKey)
+		payload, err := json.Marshal(params)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, conv.StringPtr(updatedKey))
+	})
+
+	t.Run("CreateClusterParams canonical clear", func(t *testing.T) {
+		var params CreateClusterParams
+		require.NoError(t, json.Unmarshal(raw, &params))
+		params.KeyIdentifier = nil
+		payload, err := json.Marshal(params)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, nil)
+	})
+
+	t.Run("CreateClusterParams both mutated to conflicting values still errors", func(t *testing.T) {
+		var params CreateClusterParams
+		require.NoError(t, json.Unmarshal(raw, &params))
+		params.KeyIdentifier = conv.StringPtr(updatedKey)
+		params.AwsCseKeyArn = conv.StringPtr(conflictKey)
+		_, err := json.Marshal(params)
+		require.Error(t, err)
+	})
+
+	t.Run("Cluster legacy update and clear", func(t *testing.T) {
+		var cluster Cluster
+		require.NoError(t, json.Unmarshal(raw, &cluster))
+		cluster.AwsCseKeyArn = updatedKey
+		payload, err := json.Marshal(cluster)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, conv.StringPtr(updatedKey))
+
+		cluster.AwsCseKeyArn = ""
+		payload, err = json.Marshal(cluster)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, nil)
+	})
+
+	t.Run("Cluster empty key round-trip", func(t *testing.T) {
+		var cluster Cluster
+		require.NoError(t, json.Unmarshal([]byte(`{"projectId":"proj","keyIdentifier":""}`), &cluster))
+		payload, err := json.Marshal(cluster)
+		require.NoError(t, err)
+		checkClusterKeyIdentifierWire(t, payload, conv.StringPtr(""))
+	})
 }
 
 func TestClientCreateClusterKeyIdentifierCompatibility(t *testing.T) {

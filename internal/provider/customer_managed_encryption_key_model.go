@@ -15,8 +15,10 @@ import (
 var (
 	cmekAWSAccountPattern = regexp.MustCompile(`^[0-9]{12}$`)
 	cmekAWSKeyPartPattern = regexp.MustCompile(`^key/[A-Za-z0-9-]{1,64}$`)
+	cmekAWSRoleARNPattern = regexp.MustCompile(`^arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`)
 	cmekGCPKeyPattern     = regexp.MustCompile(`^projects/[a-zA-Z0-9_-]+/locations/([a-z]+-[a-z]+[0-9]+)/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+$`)
 	cmekAzureKeyPattern   = regexp.MustCompile(`^https://[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\.vault\.azure\.net/keys/[a-zA-Z0-9-]{1,127}(/[a-fA-F0-9]{32})?$`)
+	cmekAzureUUIDPattern  = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 )
 
 var cmekCredentialTypes = map[string]attr.Type{
@@ -283,6 +285,31 @@ func validateCmekConfiguration(region, keyIdentifier types.String, credential ty
 				"Missing cloud identity field",
 				name+" is required for this cloud.",
 			)
+		}
+	}
+
+	switch cloud {
+	case "aws":
+		if v, ok := credential.Attributes()["role_arn"].(types.String); ok && !v.IsNull() && !v.IsUnknown() && strings.TrimSpace(v.ValueString()) != "" {
+			if !cmekAWSRoleARNPattern.MatchString(v.ValueString()) {
+				diagnostics.AddAttributeError(
+					path.Root("external_cred").AtName("role_arn"),
+					"Invalid AWS IAM role ARN",
+					"role_arn must be an AWS IAM role ARN (arn:aws:iam::<account-id>:role/<role-name>).",
+				)
+			}
+		}
+	case "az":
+		for _, name := range []string{"client_id", "tenant_id"} {
+			if v, ok := credential.Attributes()[name].(types.String); ok && !v.IsNull() && !v.IsUnknown() && strings.TrimSpace(v.ValueString()) != "" {
+				if !cmekAzureUUIDPattern.MatchString(v.ValueString()) {
+					diagnostics.AddAttributeError(
+						path.Root("external_cred").AtName(name),
+						"Invalid Azure identity UUID",
+						name+" must be a valid UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).",
+					)
+				}
+			}
 		}
 	}
 }
