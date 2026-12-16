@@ -91,6 +91,9 @@ jobs:
       - name: Wait for mock server to be ready
         run: |
           timeout 30s bash -c 'until curl -f http://localhost:8080/v2/byoc/describe; do sleep 1; done'
+      - name: Run Service Account tests with a mock API
+        run: go test -v ./client ./internal/provider -run '^TestServiceAccount'
+        timeout-minutes: 5
       - name: Run unit tests
         env:
           ZILLIZCLOUD_HOST_ADDRESS: "http://localhost:8080/v2"

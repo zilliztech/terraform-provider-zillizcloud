@@ -98,7 +98,7 @@ func (r *ServiceAccountKeyResource) Schema(_ context.Context, _ resource.SchemaR
 				},
 				MarkdownDescription: "Validity in 24-hour days from creation, from 1 to 730. " +
 					"Changes replace the key. " +
-					"Imported keys with a non-integer-day or unlimited lifetime require replacement.",
+					"To retain an imported key with an unlimited or non-integer-day lifetime, set a valid `expire_days` and add `ignore_changes = [expire_days]` to its `lifecycle` block.",
 			},
 			"expire_time": schema.StringAttribute{
 				Computed:            true,
